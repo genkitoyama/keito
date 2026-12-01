@@ -6,7 +6,7 @@ import { hopOrder, DEVICE_NAME, deviceHead, type Dir, center, contains, intersec
 import { type CreateKind, allIds, makeEdge, makeImage, makeNode } from '../model/presets';
 import { SEQUENCE_SAMPLE, seqLayout, seqScale } from '../model/sequence';
 import { STRONG } from '../model/signals';
-import { type Gap, equalGaps, spacingSnap } from '../model/spacing';
+import { type Gap, type Snap, equalGaps, held, spacingSnap } from '../model/spacing';
 import { kindOf } from '../model/kinds';
 import { type Placing, duplicateInPlace, storeImage, useStore } from '../model/store';
 import { type Doc, type EdgeEnd, type Node, type Pt, type Rect, hasText } from '../model/types';
@@ -566,7 +566,8 @@ export function Canvas() {
 
   /**
    * Snap the dragged node's edges / centre to those of its neighbours, or what is dragged to an even
-   * spacing in its row or column; falls back to the grid. `locked`: the axis Shift holds still.
+   * spacing in its row or column; falls back to the grid. `locked`: the axis Shift holds still, where
+   * nothing is snapped (not even to the grid).
    */
   const smartSnap = (d: Extract<Drag, { kind: 'move' }>, dx: number, dy: number, free: boolean, locked?: 'x' | 'y') => {
     const s = st();
@@ -575,8 +576,8 @@ export function Canvas() {
     const { w, h } = nodeRect(lead);
     const tol = 6 / s.view.k;
     const others = s.doc.nodes.filter((n) => !d.orig.has(n.id) && n.type !== 'frame').map(nodeRect);
-    const axis = (pos: number, size: number, targets: (r: Rect) => number[]): { delta: number; guide?: number } => {
-      let best: { delta: number; guide?: number } | null = null;
+    const axis = (pos: number, size: number, targets: (r: Rect) => number[]): Snap => {
+      let best: Snap | null = null;
       for (const r of others) {
         for (const target of targets(r)) {
           for (const offset of [0, size / 2, size]) {
@@ -606,8 +607,10 @@ export function Canvas() {
       const diff = target - (levelOf(moving, mine, d.orig.get(moving.id)!) + dy);
       if (Math.abs(diff) < tol && (!level || Math.abs(diff) < Math.abs(level.delta))) level = { delta: diff, guide: target };
     }
-    const ax = axis(o.x + dx, w, (r) => [r.x, r.x + r.w / 2, r.x + r.w]);
-    const ay = level ?? axis(o.y + dy, h, (r) => [r.y, r.y + r.h / 2, r.y + r.h]);
+    const nearX = axis(o.x + dx, w, (r) => [r.x, r.x + r.w / 2, r.x + r.w]);
+    const nearY = level ?? axis(o.y + dy, h, (r) => [r.y, r.y + r.h / 2, r.y + r.h]);
+    const ax = locked === 'x' ? held(nearX) : nearX;
+    const ay = locked === 'y' ? held(nearY) : nearY;
     // Spaced as a whole, like with like: an area among the other areas, anything else among the
     // things that are not areas. The floor plan under the drawing is no neighbour.
     const moved = s.doc.nodes.filter((n) => d.orig.has(n.id));
@@ -618,7 +621,7 @@ export function Canvas() {
     const whole = { x: left, y: top, w: Math.max(...rects.map((r) => r.x + r.w)) - left, h: Math.max(...rects.map((r) => r.y + r.h)) - top };
     const peers = s.doc.nodes.filter((n) => !d.orig.has(n.id) && !isUnderlay(n) && (n.type === 'frame') === areas).map(nodeRect);
     // The closer of the two wins; the grid is only what is left when neither is near.
-    const even = (near: { delta: number; guide?: number }, spaced: number | null) => (spaced !== null && (near.guide === undefined || Math.abs(spaced) < Math.abs(near.delta)) ? { delta: spaced } : near);
+    const even = (near: Snap, spaced: number | null) => (spaced !== null && (near.guide === undefined || Math.abs(spaced) < Math.abs(near.delta)) ? { delta: spaced } : near);
     const fx = locked === 'x' ? ax : even(ax, spacingSnap({ ...whole, x: left + dx, y: top + dy + ay.delta }, peers, 'x', tol));
     const fy = locked === 'y' || level ? ay : even(ay, spacingSnap({ ...whole, x: left + dx + ax.delta, y: top + dy }, peers, 'y', tol));
     const there = { ...whole, x: left + dx + fx.delta, y: top + dy + fy.delta };
