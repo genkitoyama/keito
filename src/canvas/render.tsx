@@ -8,8 +8,9 @@ import { BLOCK_WORD, SEQ, SEQ_TEXT, parseSequence, seqBands, seqBlocks, seqLayou
 import { IP_SIZE, LOAD_SIZE, ipBadgeWidth, loadBadgeText, tagsStacked } from '../model/badges';
 import { PALETTE, PLAIN_DEVICE, STICKY, STRONG, deviceTint } from '../model/signals';
 import { MONO_FONT, UI_FONT, measure, wrapName, wrapText } from '../model/text';
+import { layoutText } from '../model/markdown';
 import { safeUrl } from '../model/url';
-import type { DeviceNode, Doc, Edge, Node, Pt, Rect, SequenceNode } from '../model/types';
+import type { DeviceNode, Doc, Edge, Node, Pt, Rect, SequenceNode, ShapeNode, StickyNode, TextNode } from '../model/types';
 import { assetUrl } from '../platform/storage';
 import { linkClick } from '../platform/io';
 
@@ -45,12 +46,27 @@ export function textWidth(n: Node): number {
 /** Room along a sticky's top for its "COMMENT" label: its text is centred in what is left below. */
 export const STICKY_HEAD = 12;
 
+/** Room kept between a box's top or bottom and its text. */
+const TEXT_PAD = 11;
+/** How much taller than its text a shape must be: pointed and rounded shapes hold their text in the middle. */
+const roomFor = (n: Node): number => (n.type !== 'shape' ? 1 : n.shape === 'diamond' ? 1.7 : n.shape === 'cloud' ? 1.5 : n.shape === 'ellipse' ? 1.3 : 1);
+
 export function textHeightFor(n: Node, text: string): number {
-  const size = textSize(n);
-  const lines = wrapText(text, textWidth(n), `${textWeight(n)} ${size}px ${SCREEN.font}`).length;
-  const shape = n.type === 'shape' ? n.shape : '';
-  const need = (lines * size * TEXT.lineHeight + 22 + (n.type === 'sticky' ? STICKY_HEAD : 0)) * (shape === 'diamond' ? 1.7 : shape === 'cloud' ? 1.5 : shape === 'ellipse' ? 1.3 : 1);
+  const { height } = layoutText(text, textWidth(n), textSize(n), textWeight(n), SCREEN.font);
+  const need = (height + TEXT_PAD * 2 + (n.type === 'sticky' ? STICKY_HEAD : 0)) * roomFor(n);
   return Math.ceil(need / 10) * 10;
+}
+
+/**
+ * The part of a box its text is set in: as wide as textWidth, as tall as textHeightFor leaves room
+ * for (below a sticky's label), around the box's middle. The text stands at its top, middle or bottom.
+ */
+export function textArea(n: Node): { x: number; w: number; top: number; bottom: number } {
+  const w = textWidth(n);
+  const head = n.type === 'sticky' ? STICKY_HEAD : 0;
+  const inner = Math.max(0, n.h / roomFor(n) - TEXT_PAD * 2 - head);
+  const middle = n.y + n.h / 2 + head / 2;
+  return { x: n.x + (n.w - w) / 2, w, top: middle - inner / 2, bottom: middle + inner / 2 };
 }
 
 export const textSize = (n: Node): number =>
@@ -93,6 +109,90 @@ export function TextBlock({ x, y, w, text, size, theme, weight = 400, fill = INK
         </tspan>
       ))}
     </text>
+  );
+}
+
+/**
+ * The text of a shape, sticky or free text, read as Markdown and set where the box's alignment puts
+ * it. Plain lines come out as TextBlock sets them. Marks (bullets, checkboxes, a quote's bar, code's
+ * ground) are drawn from the measured widths; the words are anchored as aligned, so they stay in
+ * place in an editor that sets them in another face.
+ */
+function NodeText({ n, theme, fill = INK }: { n: ShapeNode | StickyNode | TextNode; theme: Theme; fill?: string }) {
+  const size = textSize(n);
+  const weight = textWeight(n);
+  const lay = layoutText(n.text, textWidth(n), size, weight, theme.font);
+  const area = textArea(n);
+  const align = n.align ?? 'center';
+  const top = n.valign === 'top' ? area.top : n.valign === 'bottom' ? area.bottom - lay.height : (area.top + area.bottom - lay.height) / 2;
+  const link = fill === INK ? '#2563eb' : fill;
+  const marks: ReactNode[] = [];
+  const lines = lay.lines.map((l, i) => {
+    const cy = top + l.y + l.h / 2;
+    if (l.rule) {
+      marks.push(<line key={`r${i}`} x1={area.x} y1={cy} x2={area.x + area.w} y2={cy} stroke={fill} strokeOpacity={0.35} strokeWidth={1} />);
+      return null;
+    }
+    // What stands just before the words, whatever the alignment: the item's mark, the quote's bar.
+    const pre = (l.mark?.w ?? 0) + (l.quote ? l.lead : 0);
+    const words = align === 'left' ? area.x + l.lead : align === 'right' ? area.x + area.w - l.width : area.x + (area.w - pre - l.width) / 2 + pre;
+    const at = words - pre;
+    if (l.quote) marks.push(<rect key={`q${i}`} x={at} y={top + l.y} width={3} height={l.h} rx={1} fill={fill} fillOpacity={0.25} />);
+    const m = l.mark;
+    if (m && 'bullet' in m) {
+      const r = size * 0.16;
+      const bx = at + size * 0.45;
+      marks.push(
+        l.depth === 1 ? <circle key={`m${i}`} cx={bx} cy={cy} r={r} fill="none" stroke={fill} strokeWidth={1.2} /> : (l.depth ?? 0) >= 2 ? <rect key={`m${i}`} x={bx - r} y={cy - r} width={r * 2} height={r * 2} fill={fill} /> : <circle key={`m${i}`} cx={bx} cy={cy} r={r} fill={fill} />,
+      );
+    } else if (m && 'number' in m) {
+      marks.push(
+        <text key={`m${i}`} x={at + m.w - size * 0.35} y={mid(cy, size)} textAnchor="end" fontFamily={theme.font} fontSize={size} fontWeight={weight} fill={fill}>
+          {m.number}
+        </text>,
+      );
+    } else if (m && 'checked' in m) {
+      const b = size * 0.8;
+      const bx = at + size * 0.1;
+      marks.push(
+        <g key={`m${i}`} fill="none" stroke={fill} strokeWidth={1.3} strokeLinecap="round" strokeLinejoin="round">
+          <rect x={bx} y={cy - b / 2} width={b} height={b} rx={2.5} />
+          {m.checked && <path d={`M${bx + b * 0.22},${cy + b * 0.02} L${bx + b * 0.43},${cy + b * 0.22} L${bx + b * 0.8},${cy - b * 0.24}`} strokeWidth={1.6} />}
+        </g>,
+      );
+    }
+    for (const [j, p] of l.pieces.entries()) {
+      if (p.code) marks.push(<rect key={`c${i}-${j}`} x={words + p.x - 2} y={cy - l.size * 0.62} width={p.w + 4} height={l.size * 1.24} rx={3} fill={fill} fillOpacity={0.09} />);
+    }
+    if (!l.pieces.length) return null;
+    const x = align === 'left' ? words : align === 'right' ? words + l.width : words + l.width / 2;
+    return (
+      <tspan key={i} x={x} y={mid(cy, l.size)} fontSize={l.size !== size ? l.size : undefined} fontWeight={l.heading ? 700 : undefined} fillOpacity={l.done ? 0.5 : l.quote ? 0.72 : undefined}>
+        {l.pieces.map((p, j) => {
+          const deco = [p.link && 'underline', p.strike && 'line-through'].filter(Boolean).join(' ') || undefined;
+          const span = (
+            <tspan key={j} fontWeight={p.bold ? 700 : undefined} fontStyle={p.italic ? 'italic' : undefined} fontFamily={p.code ? MONO_FONT : undefined} fontSize={p.code ? l.size * 0.9 : undefined} textDecoration={deco} fill={p.link ? link : undefined}>
+              {p.text}
+            </tspan>
+          );
+          return p.link ? (
+            <a key={j} href={p.link} target="_blank" rel="noopener noreferrer" onClick={linkClick(p.link)}>
+              {span}
+            </a>
+          ) : (
+            span
+          );
+        })}
+      </tspan>
+    );
+  });
+  return (
+    <g>
+      {marks}
+      <text fontFamily={theme.font} fontSize={size} fontWeight={weight} fill={fill} textAnchor={align === 'left' ? 'start' : align === 'right' ? 'end' : 'middle'}>
+        {lines}
+      </text>
+    </g>
   );
 }
 
@@ -546,7 +646,7 @@ export function NodeView({ n, theme, doc }: { n: Node; theme: Theme; doc?: Doc }
         <g>
           {/* Invisible body so bare text can still be grabbed and dragged. */}
           <rect x={x} y={y} width={w} height={h} fill="none" pointerEvents="all" />
-          <TextBlock x={cx} y={cy} w={textWidth(n)} text={n.text} size={textSize(n)} weight={textWeight(n)} theme={theme} />
+          <NodeText n={n} theme={theme} />
         </g>
       );
     case 'sticky': {
@@ -574,7 +674,7 @@ export function NodeView({ n, theme, doc }: { n: Node; theme: Theme; doc?: Doc }
             COMMENT
             {n.on?.lost && <tspan fill="#b91c1c">{'  対象の処理なし'}</tspan>}
           </text>
-          <TextBlock x={cx} y={cy + STICKY_HEAD / 2} w={textWidth(n)} text={n.text} size={textSize(n)} weight={textWeight(n)} theme={theme} />
+          <NodeText n={n} theme={theme} />
           {n.done && (
             <g transform={`translate(${x + w - 12},${y + 12})`}>
               <circle r={8} fill="#16a34a" />
@@ -611,7 +711,7 @@ export function NodeView({ n, theme, doc }: { n: Node; theme: Theme; doc?: Doc }
       return (
         <g>
           {body}
-          <TextBlock x={cx} y={cy} w={textWidth(n)} text={n.text} size={textSize(n)} weight={textWeight(n)} fill={ink} theme={theme} />
+          <NodeText n={n} theme={theme} fill={ink} />
         </g>
       );
     }

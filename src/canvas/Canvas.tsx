@@ -8,10 +8,10 @@ import { SEQUENCE_SAMPLE, seqLayout, seqScale } from '../model/sequence';
 import { STRONG } from '../model/signals';
 import { kindOf } from '../model/kinds';
 import { type Placing, duplicateInPlace, storeImage, useStore } from '../model/store';
-import { type Doc, type EdgeEnd, type Node, type Pt, type Rect, hasText } from '../model/types';
+import { type Doc, type EdgeEnd, type Node, type Pt, type Rect, type TextAlign, type TextVAlign, hasText } from '../model/types';
 import { isImageFile, readImageFile } from '../platform/storage';
-import { shortcuts, tell } from '../platform/io';
-import { EdgeView, HopCaps, INK, LabelChip, NodeView, SCREEN, STICKY_HEAD, TEXT, edgeLabelBox, edgeTags, frameTitleHeight, framesInOrder, textHeightFor, textSize, textWeight, textWidth } from './render';
+import { openLink, shortcuts, tell } from '../platform/io';
+import { EdgeView, HopCaps, INK, LabelChip, NodeView, SCREEN, TEXT, edgeLabelBox, edgeTags, frameTitleHeight, framesInOrder, textArea, textHeightFor, textSize, textWeight } from './render';
 import { QuickBar } from '../ui/QuickBar';
 import { ContextMenu } from './ContextMenu';
 import { composing, isCatcher, isField, onControl, overBoard } from '../ui/keys';
@@ -433,6 +433,10 @@ export function Canvas() {
     // While something waits to be placed, a click on a box goes through to the board (into an area, say).
     if (e.button !== 0 || tool !== 'select' || space || st().placing) return;
     e.stopPropagation();
+    // ⌘-click on a link in a box's text follows it; a plain click takes the box, as anywhere on it.
+    // (The board's text lets the pointer through to its box, so the link is found by where it is drawn.)
+    const href = e.metaKey || e.ctrlKey ? [...svgRef.current!.querySelectorAll('a[href]')].find((a) => [...a.getClientRects()].some((r) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom))?.getAttribute('href') : null;
+    if (href) return openLink(href);
     const s = st();
     // On an old state, a click shows what it was (in the panel), and nothing moves.
     if (s.viewing) return s.select(e.shiftKey ? (s.selection.includes(n.id) ? s.selection.filter((id) => id !== n.id) : [...s.selection, n.id]) : [n.id]);
@@ -1328,11 +1332,20 @@ function TextEditor({ id }: { id: string }) {
     const size = textSize(node);
     style = { left: view.x + (node.x + 8) * k, top: view.y + (node.y + 5) * k, minWidth: 80 * k, height: (size + 13) * k, fontSize: size * k, fontWeight: textWeight(node), textAlign: 'left', background: '#fff', padding: `0 ${4 * k}px`, ...outline };
   } else {
-    // Same width, size and line height as the SVG text, so nothing jumps on commit.
-    const tw = textWidth(node);
-    // A sticky's text sits below its label.
-    const head = node.type === 'sticky' ? STICKY_HEAD : 0;
-    style = { left: view.x + (node.x + (node.w - tw) / 2) * k, top: view.y + (node.y + head) * k, width: tw * k, height: (node.h - head) * k, fontSize: textSize(node) * k, fontWeight: textWeight(node) };
+    // Same width, size and line height as the SVG text, set where its alignment puts it, so plain
+    // text does not jump on commit. (Markdown is typed as it is written, and drawn once done.)
+    const area = textArea(node);
+    const align: { align?: TextAlign; valign?: TextVAlign } = node.type === 'shape' || node.type === 'sticky' || node.type === 'text' ? node : {};
+    style = {
+      left: view.x + area.x * k,
+      top: view.y + area.top * k,
+      width: area.w * k,
+      height: (area.bottom - area.top) * k,
+      fontSize: textSize(node) * k,
+      fontWeight: textWeight(node),
+      textAlign: align.align ?? 'center',
+      justifyContent: align.valign === 'top' ? 'flex-start' : align.valign === 'bottom' ? 'flex-end' : 'center',
+    };
     if (node.type === 'shape' && node.fill === 'solid') style.color = STRONG[node.color].text;
   }
   return (

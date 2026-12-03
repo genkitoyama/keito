@@ -1,4 +1,5 @@
 import { cableIds, unitsOf } from './lists';
+import { plainText } from './markdown';
 import { signalOf } from './signals';
 import type { DeviceNode, Doc, Edge, Node, Revision } from './types';
 
@@ -97,7 +98,7 @@ export function diff(before: Doc, after: Doc): Diff {
   };
   const nameOf = (doc: Doc, id: string): string => {
     const n = doc.nodes.find((x) => x.id === id);
-    return n ? (n.type === 'device' ? unitsOf(n).name : n.text.split('\n')[0]) || id : id;
+    return n ? (n.type === 'device' ? unitsOf(n).name : n.type === 'shape' || n.type === 'sticky' || n.type === 'text' ? plainText(n.text).trim().split('\n')[0] : n.text.split('\n')[0]) || id : id;
   };
   const oldNodes = new Map(before.nodes.map((n) => [n.id, n]));
   const newNodes = new Map(after.nodes.map((n) => [n.id, n]));

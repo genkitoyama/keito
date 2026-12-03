@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { commentsOf, pinLabel } from '../model/comments';
+import { plainText } from '../model/markdown';
 import { STICKY } from '../model/signals';
 import { centerOn, useStore } from '../model/store';
 import type { StickyNode } from '../model/types';
@@ -31,7 +32,7 @@ export function CommentsPanel() {
   };
   const settle = (n: StickyNode, on: boolean) => st().updateNode(n.id, { done: on || undefined }, true);
   const row = (n: StickyNode) => {
-    const [first, ...rest] = n.text.trim().split('\n');
+    const [first, ...rest] = plainText(n.text).trim().split('\n');
     const pin = pinLabel(doc, n);
     return (
       <li key={n.id} className={`comment${selection.includes(n.id) ? ' on' : ''}${n.done ? ' done' : ''}`} onClick={() => go(n)}>
