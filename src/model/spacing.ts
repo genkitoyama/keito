@@ -4,6 +4,15 @@ import type { Rect } from './types';
 
 export type Axis = 'x' | 'y';
 
+/** How far a drag is moved along one axis to settle, and the line it settles on, if any. */
+export interface Snap {
+  delta: number;
+  guide?: number;
+}
+
+/** The same on the axis Shift holds still: nothing moves, and only a line it already stands on is shown. */
+export const held = (near: Snap): Snap => (Math.abs(near.delta) < 0.01 ? { delta: 0, guide: near.guide } : { delta: 0 });
+
 /** One of the equal gaps of a row (`x`) or column (`y`): from one box to the next, drawn at `at` across. */
 export interface Gap {
   axis: Axis;

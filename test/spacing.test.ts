@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { equalGaps, spacingSnap } from '../src/model/spacing';
+import { equalGaps, held, spacingSnap } from '../src/model/spacing';
 import type { Rect } from '../src/model/types';
 
 const box = (x: number, y = 0, w = 100, h = 50): Rect => ({ x, y, w, h });
@@ -93,5 +93,20 @@ describe('the equal gaps shown', () => {
 
   it('measures a column at the middle of what the two boxes share', () => {
     expect(equalGaps(box(0, 80), [box(0, 0), box(0, 160)], 'y')[0]).toEqual({ axis: 'y', from: 50, to: 80, at: 50 });
+  });
+});
+
+describe('the axis Shift holds still', () => {
+  it('is not moved to the grid', () => {
+    expect(held({ delta: 3.5 })).toEqual({ delta: 0 });
+  });
+
+  it('is not moved to line up with a neighbour, and shows no line it is not on', () => {
+    expect(held({ delta: 1, guide: 61 })).toEqual({ delta: 0 });
+  });
+
+  it('still shows the line it already stands on', () => {
+    expect(held({ delta: 0, guide: 61 })).toEqual({ delta: 0, guide: 61 });
+    expect(held({ delta: 0.004, guide: 61 })).toEqual({ delta: 0, guide: 61 });
   });
 });
