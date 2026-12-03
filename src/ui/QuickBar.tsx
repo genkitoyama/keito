@@ -8,7 +8,8 @@ import { COLOR_KEYS, PALETTE, STICKY, STRONG, signalOf } from '../model/signals'
 import { duplicateSelection, useStore } from '../model/store';
 import { type ColorKey, type Edge, type Node, hasText } from '../model/types';
 import { safeUrl } from '../model/url';
-import { COLOR_NAME, FILLS, FillPreview, ICON, SHAPES, shapeIcon, sizesFor } from './icons';
+import { linksIn } from '../model/markdown';
+import { ALIGNS, COLOR_NAME, FILLS, FillPreview, ICON, SHAPES, VALIGNS, shapeIcon, sizesFor } from './icons';
 import { useBurst } from './burst';
 import { openLink, shortcuts } from '../platform/io';
 
@@ -26,6 +27,12 @@ function swatch(n: Node, c: ColorKey): CSSProperties {
   return { background: style === 'none' ? CHECKER : '#fff', borderColor: STRONG[c].fill };
 }
 
+/** What a link's button says: its words, or for an address written out, the site's name. */
+function linkName(l: { text: string; url: string }): string {
+  const words = /^https?:\/\//.test(l.text) ? new URL(l.url).hostname : l.text;
+  return [...words].length > 14 ? `${[...words].slice(0, 13).join('')}…` : words;
+}
+
 /** Bar button. `tip` is shown instantly on hover — icons alone are never the only explanation. */
 function Btn({ tip, on, onClick, children, className = '' }: { tip: string; on?: boolean; onClick: () => void; children: ReactNode; className?: string }) {
   return (
@@ -40,7 +47,7 @@ export function QuickBar() {
   const doc = useStore((s) => s.doc);
   const selection = useStore((s) => s.selection);
   const view = useStore((s) => s.view);
-  const [menu, setMenu] = useState<'shape' | 'color' | 'size' | 'line' | null>(null);
+  const [menu, setMenu] = useState<'shape' | 'color' | 'size' | 'align' | 'line' | null>(null);
   // Whether a colour picked for a line goes to its whole signal type; set once the selected line is known.
   const [wide, setWide] = useState<boolean | null>(null);
   const ids = new Set(selection);
@@ -118,8 +125,10 @@ export function QuickBar() {
   };
   const editId = one ? (hasText(one) ? one.id : undefined) : edges.length === 1 ? edge.id : undefined;
   const deviceLink = one?.type === 'device' ? safeUrl(one.url) : undefined;
+  // The links written in a box's text (Markdown): a click on the board takes the box, so they open from here.
+  const textLinks = one?.type === 'shape' || one?.type === 'sticky' || one?.type === 'text' ? linksIn(one.text) : [];
   const tagged = edge ? isTagged(doc, edge) : false;
-  const toggle = (m: 'shape' | 'color' | 'size' | 'line') => () => setMenu(menu === m ? null : m);
+  const toggle = (m: 'shape' | 'color' | 'size' | 'align' | 'line') => () => setMenu(menu === m ? null : m);
   // Cables are colour-coded by type, so a new colour goes to the whole type unless told otherwise; arrows are coloured one by one.
   const all = wide ?? (!!edge && edge.signal !== 'flow');
   // A colour from the picker arrives over and over while it is dragged round: one undo step for it all.
@@ -139,6 +148,7 @@ export function QuickBar() {
     st().mutate((d) => ({ ...d, nodes: d.nodes.map((n) => (which.has(n.id) ? ({ ...n, color: c } as Node) : n)) }));
     setMenu(null);
   };
+  const aligned = one?.type === 'text' || one?.type === 'shape' || one?.type === 'sticky' ? one : undefined;
   const sized = one?.type === 'text' || one?.type === 'shape' || one?.type === 'sticky' || one?.type === 'frame' || one?.type === 'sequence' ? one : undefined;
   const sizes = sized ? sizesFor(sized.type) : [];
   // The built-in size of this kind of node; an unset fontSize means exactly this.
@@ -223,6 +233,29 @@ export function QuickBar() {
         <Btn tip={isBold ? '太字をやめる' : '太字にする'} on={isBold} onClick={() => restyle({ bold: !isBold })}>
           {ICON.bold}
         </Btn>
+      )}
+      {aligned && (
+        <div className={`qb-drop${menu === 'align' ? ' open' : ''}`}>
+          <Btn className="drop" tip="文字の揃え" on={menu === 'align'} onClick={toggle('align')}>
+            {ALIGNS.find((a) => a.id === (aligned.align ?? 'center'))!.icon}
+            {ICON.caret}
+          </Btn>
+          {menu === 'align' && (
+            // Both ways are set from one menu, so it stays open until clicked away.
+            <div className="qb-menu aligns">
+              {ALIGNS.map((a) => (
+                <button key={a.id} className={(aligned.align ?? 'center') === a.id ? 'on' : ''} data-tip={a.label} aria-label={a.label} onClick={() => st().updateNode(aligned.id, { align: a.id === 'center' ? undefined : a.id })}>
+                  {a.icon}
+                </button>
+              ))}
+              {VALIGNS.map((a) => (
+                <button key={a.id} className={(aligned.valign ?? 'middle') === a.id ? 'on' : ''} data-tip={a.label} aria-label={a.label} onClick={() => st().updateNode(aligned.id, { valign: a.id === 'middle' ? undefined : a.id })}>
+                  {a.icon}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       )}
       {one?.type === 'shape' && (
         <>
@@ -327,6 +360,12 @@ export function QuickBar() {
       )}
       {edge && <i />}
 
+      {textLinks.slice(0, 3).map((l) => (
+        <Btn key={l.url} className="labeled" tip={`${l.url}（⌘+クリックでも開けます）`} onClick={() => openLink(l.url)}>
+          {ICON.link}
+          <span>{linkName(l)}</span>
+        </Btn>
+      ))}
       {deviceLink && (
         <Btn className="labeled" tip={deviceLink} onClick={() => openLink(deviceLink)}>
           {ICON.link}

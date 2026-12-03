@@ -8,7 +8,7 @@ import { upgradeOrder } from './lists';
 import { boardKind } from './load';
 import { KINDS } from './kinds';
 import { upgradeDoc } from './video';
-import type { ColorKey, CustomSignal, DeviceNode, Doc, Edge, EdgeEnd, FillStyle, FrameNode, Node, ShapeKind } from './types';
+import type { ColorKey, CustomSignal, DeviceNode, Doc, Edge, EdgeEnd, FillStyle, FrameNode, Node, ShapeKind, TextAlign, TextVAlign } from './types';
 import { PALETTE } from './signals';
 
 /** Schema reference shown in the editor and given to the AI. */
@@ -74,6 +74,9 @@ shapes:                    # フローチャート・付箋
     color: blue            # white gray blue green yellow orange red purple
     fontSize: 18           # 任意。文字サイズ(px)。shape: text は 20 以上で太字の見出しになる
     bold: true             # 任意。太字
+    align: left            # 任意。文字の横の揃え left / center（既定）/ right。valign: top / middle（既定）/ bottom で縦の揃え
+                           # text は Markdown で書ける（# 見出し、**太字**、*斜体*、~~取り消し線~~、\`コード\`、- 箇条書き、
+                           # 1. 番号付き、- [ ] チェック、> 引用、--- 区切り線、[文字](https://…) のリンク）。改行はそのまま改行
     fill: solid            # 任意。tint(既定・淡色) solid(ベタ塗り。red で真っ赤) outline(白地) none(透過)
     dash: true             # 任意。枠を点線に（cables / flows でも dash: true で点線、無線は既定で点線なので実線にするなら dash: false）
 flows:                     # 矢印コネクタ（shapes / devices どちらも可）
@@ -235,6 +238,8 @@ export function toYaml(doc: Doc): string {
       if (s.type !== 'text') put(o, 'color', s.color);
       if (s.fontSize) o.fontSize = s.fontSize;
       if (s.bold != null) o.bold = s.bold;
+      if (s.align) o.align = s.align;
+      if (s.valign) o.valign = s.valign;
       if (s.type === 'shape') {
         if (s.fill && s.fill !== 'tint') o.fill = s.fill;
         if (s.dash) o.dash = true;
@@ -426,7 +431,9 @@ function readYaml(src: string, prev: Doc, relayout: boolean): Doc {
     const id = claim(v.id, kind === 'sticky' ? 'note' : 'n', `shapes[${i}]`);
     const old = relayout ? undefined : prevById.get(id);
     const size = nums(v.size, 2) ?? (old && old.type !== 'device' && old.type !== 'image' ? [old.w, old.h] : DEFAULT_SIZE[kind] ?? DEFAULT_SIZE.rect);
-    const base = { id, ...place(id, v.pos), w: size[0], h: size[1], text: str(v.text) };
+    const align = ['left', 'right'].includes(str(v.align)) ? (str(v.align) as TextAlign) : undefined;
+    const valign = ['top', 'bottom'].includes(str(v.valign)) ? (str(v.valign) as TextVAlign) : undefined;
+    const base = { id, ...place(id, v.pos), w: size[0], h: size[1], text: str(v.text), align, valign };
     const color = (str(v.color) in PALETTE ? str(v.color) : undefined) as ColorKey | undefined;
     const fontSize = typeof v.fontSize === 'number' && v.fontSize >= 6 && v.fontSize <= 200 ? v.fontSize : undefined;
     const bold = typeof v.bold === 'boolean' ? v.bold : undefined;

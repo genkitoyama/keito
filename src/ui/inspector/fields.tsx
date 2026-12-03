@@ -5,8 +5,8 @@ import { PRESETS, SOFTWARE } from '../../model/presets';
 import { kindOf } from '../../model/kinds';
 import { COLOR_KEYS, PALETTE, STICKY, allSignals, groupSignals } from '../../model/signals';
 import { useStore } from '../../model/store';
-import { type Edge, type Node } from '../../model/types';
-import { sizesFor } from '../icons';
+import { type Edge, type Node, type TextAlign, type TextVAlign } from '../../model/types';
+import { ALIGNS, VALIGNS, sizesFor } from '../icons';
 import { textHeightFor, textWeight } from '../../canvas/render';
 import { useShallow } from 'zustand/react/shallow';
 import { composing } from '../keys';
@@ -261,7 +261,7 @@ export function PortName({ value, onChange }: { value: string; onChange: (v: str
   );
 }
 
-/** Size and weight of a node's text, as in the floating bar: the box grows so the text never spills out. */
+/** Size, weight and alignment of a node's text, as in the floating bar: the box grows so the text never spills out. */
 export function TextStyle({ n }: { n: Extract<Node, { type: 'shape' | 'sticky' | 'text' | 'frame' | 'sequence' }> }) {
   const restyle = (change: { fontSize?: number; bold?: boolean }) => {
     if (n.type === 'frame' || n.type === 'sequence') return useStore.getState().updateNode(n.id, change, true);
@@ -270,23 +270,45 @@ export function TextStyle({ n }: { n: Extract<Node, { type: 'shape' | 'sticky' |
   };
   const sizes = sizesFor(n.type);
   return (
-    <div className="grid2">
-      <label className="field">
-        <span>{n.type === 'frame' ? 'タイトルの大きさ' : '文字の大きさ'}</span>
-        <select value={String(n.fontSize ?? '')} onChange={(e) => restyle({ fontSize: e.target.value ? Number(e.target.value) : undefined })}>
-          {sizes.map((o) => (
-            <option key={o.label} value={o.px ?? ''}>{o.label}</option>
-          ))}
-          {n.fontSize != null && !sizes.some((o) => o.px === n.fontSize) && <option value={n.fontSize}>{n.fontSize}px</option>}
-        </select>
-      </label>
-      {n.type !== 'sequence' && (
-        <label className="check text-bold">
-          <input type="checkbox" checked={textWeight(n) === 700} onChange={(e) => restyle({ bold: e.target.checked })} />
-          太字
+    <>
+      <div className="grid2">
+        <label className="field">
+          <span>{n.type === 'frame' ? 'タイトルの大きさ' : '文字の大きさ'}</span>
+          <select value={String(n.fontSize ?? '')} onChange={(e) => restyle({ fontSize: e.target.value ? Number(e.target.value) : undefined })}>
+            {sizes.map((o) => (
+              <option key={o.label} value={o.px ?? ''}>{o.label}</option>
+            ))}
+            {n.fontSize != null && !sizes.some((o) => o.px === n.fontSize) && <option value={n.fontSize}>{n.fontSize}px</option>}
+          </select>
         </label>
+        {n.type !== 'sequence' && (
+          <label className="check text-bold">
+            <input type="checkbox" checked={textWeight(n) === 700} onChange={(e) => restyle({ bold: e.target.checked })} />
+            太字
+          </label>
+        )}
+      </div>
+      {(n.type === 'shape' || n.type === 'sticky' || n.type === 'text') && (
+        <div className="grid2">
+          <label className="field">
+            <span>横の揃え</span>
+            <select value={n.align ?? 'center'} onChange={(e) => useStore.getState().updateNode(n.id, { align: e.target.value === 'center' ? undefined : (e.target.value as TextAlign) }, true)}>
+              {ALIGNS.map((a) => (
+                <option key={a.id} value={a.id}>{a.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>縦の揃え</span>
+            <select value={n.valign ?? 'middle'} onChange={(e) => useStore.getState().updateNode(n.id, { valign: e.target.value === 'middle' ? undefined : (e.target.value as TextVAlign) }, true)}>
+              {VALIGNS.map((a) => (
+                <option key={a.id} value={a.id}>{a.label}</option>
+              ))}
+            </select>
+          </label>
+        </div>
       )}
-    </div>
+    </>
   );
 }
 

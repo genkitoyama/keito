@@ -5,6 +5,14 @@ export type ColorKey = 'white' | 'gray' | 'blue' | 'green' | 'yellow' | 'orange'
 export type Arrow = 'none' | 'end' | 'both';
 /** tint: pale fill + coloured border (default) / solid: full-strength fill / outline: white fill / none: see-through. */
 export type FillStyle = 'tint' | 'solid' | 'outline' | 'none';
+/** Where text sits across its box, and up and down it. Unset is the middle either way. */
+export type TextAlign = 'left' | 'center' | 'right';
+export type TextVAlign = 'top' | 'middle' | 'bottom';
+/** The text of a shape, sticky or free text: Markdown (see markdown.ts), set where `align` / `valign` say. */
+interface Aligned {
+  align?: TextAlign;
+  valign?: TextVAlign;
+}
 
 export interface Pt {
   x: number;
@@ -35,7 +43,7 @@ interface Shareable {
   /** When the shared particulars were last changed here (ms), to tell which board has the newest. */
   sharedAt?: number;
 }
-export interface ShapeNode extends Base {
+export interface ShapeNode extends Base, Aligned {
   type: 'shape';
   shape: ShapeKind;
   color: ColorKey;
@@ -61,7 +69,7 @@ export interface CommentPin {
   dy: number;
   lost?: boolean;
 }
-export interface StickyNode extends Base {
+export interface StickyNode extends Base, Aligned {
   type: 'sticky';
   color: ColorKey;
   /** Settled: drawn faded, and listed apart from the open ones. */
@@ -75,7 +83,7 @@ export interface StickyNode extends Base {
   /** Bold text; unset = this kind of node's usual weight. */
   bold?: boolean;
 }
-export interface TextNode extends Base {
+export interface TextNode extends Base, Aligned {
   type: 'text';
   /** Font size in px (default 14); 20 and up is bold unless `bold` says otherwise. */
   fontSize?: number;

@@ -1,6 +1,7 @@
 import { isTagged, isUnderlay, nodeRect, routeEdges } from './geometry';
 import { cableIds } from './lists';
 import { lineColor, lineDashed } from './lineColor';
+import { plainText } from './markdown';
 import { deviceTint, signalOf } from './signals';
 import type { Doc, Rect } from './types';
 
@@ -78,12 +79,14 @@ export function searchDoc(doc: Doc, query: string): Hit[] {
   };
   for (const n of doc.nodes) {
     if (n.type === 'junction' || n.type === 'legend' || isUnderlay(n)) continue;
-    const name = oneLine(n.text) || n.id;
+    // The words of a shape, sticky or free text, without their Markdown.
+    const words = n.type === 'shape' || n.type === 'sticky' || n.type === 'text' ? plainText(n.text) : n.text;
+    const name = oneLine(words) || n.id;
     if (n.type === 'device') tryFields({ id: n.id, kind: '機材', name, look: deviceTint(n.color ?? 'gray') }, [['名前', n.text], ['型番', n.model], ['メーカー', n.maker], ['IP', n.ip], ['ホスト名', n.host], ['カテゴリ', n.category], ['手配先', n.vendor], ['備考', n.note]], 0);
     else if (n.type === 'frame') tryFields({ id: n.id, kind: 'エリア', name }, [['名前', n.text]], 2);
-    else if (n.type === 'sticky') tryFields({ id: n.id, kind: '付箋', name }, [['文', n.text]], 3);
-    else if (n.type === 'text') tryFields({ id: n.id, kind: 'テキスト', name }, [['文', n.text]], 3);
-    else if (n.type === 'shape') tryFields({ id: n.id, kind: '図形', name }, [['文', n.text]], 3);
+    else if (n.type === 'sticky') tryFields({ id: n.id, kind: '付箋', name }, [['文', words]], 3);
+    else if (n.type === 'text') tryFields({ id: n.id, kind: 'テキスト', name }, [['文', words]], 3);
+    else if (n.type === 'shape') tryFields({ id: n.id, kind: '図形', name }, [['文', words]], 3);
     else if (n.type === 'image') tryFields({ id: n.id, kind: '画像', name }, [['名前', n.text], ['キャプション', n.caption]], 3);
   }
   for (const e of doc.edges) {

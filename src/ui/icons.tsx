@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { PALETTE, STRONG } from '../model/signals';
-import type { ColorKey, FillStyle, Node, ShapeKind } from '../model/types';
+import type { ColorKey, FillStyle, Node, ShapeKind, TextAlign, TextVAlign } from '../model/types';
 
 /** 20×20 line icon drawn in the current text colour. */
 export const ico = (d: ReactNode) => (
@@ -32,6 +32,12 @@ export const ICON = {
   size: ico(<path d="M2.5 15l2.4-6 2.4 6M3.4 12.8h3M9 15l3.6-10 3.6 10M10.3 11.5h4.6" />),
   link: ico(<path d="M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2l-.9.9M11.5 8.5a3 3 0 0 0-4.2 0l-2.6 2.6a3 3 0 0 0 4.2 4.2l.9-.9" />),
   bold: ico(<path d="M6 4h5a3 3 0 0 1 0 6H6zM6 10h6a3 3 0 0 1 0 6H6z" strokeWidth="2.2" />),
+  alignLeft: ico(<path d="M3 4.5h14M3 8.5h9M3 12.5h14M3 16.5h9" />),
+  alignCenter: ico(<path d="M3 4.5h14M5.5 8.5h9M3 12.5h14M5.5 16.5h9" />),
+  alignRight: ico(<path d="M3 4.5h14M8 8.5h9M3 12.5h14M8 16.5h9" />),
+  alignTop: ico(<path d="M3 3.5h14M7.5 6.5h5v8h-5z" />),
+  alignMiddle: ico(<path d="M3 10h4.5M12.5 10H17M7.5 6h5v8h-5z" />),
+  alignBottom: ico(<path d="M3 16.5h14M7.5 5.5h5v8h-5z" />),
   duplicate: ico(
     <>
       <rect x="7.5" y="7.5" width="9" height="9" rx="1.5" />
@@ -132,3 +138,15 @@ export function FillPreview({ fill, color, dash }: { fill: FillStyle; color: Col
     </svg>
   );
 }
+
+/** Where text sits across its box, and up and down it. */
+export const ALIGNS: { id: TextAlign; label: string; icon: ReactNode }[] = [
+  { id: 'left', label: '左揃え', icon: ICON.alignLeft },
+  { id: 'center', label: '中央揃え', icon: ICON.alignCenter },
+  { id: 'right', label: '右揃え', icon: ICON.alignRight },
+];
+export const VALIGNS: { id: TextVAlign; label: string; icon: ReactNode }[] = [
+  { id: 'top', label: '上揃え', icon: ICON.alignTop },
+  { id: 'middle', label: '上下中央', icon: ICON.alignMiddle },
+  { id: 'bottom', label: '下揃え', icon: ICON.alignBottom },
+];

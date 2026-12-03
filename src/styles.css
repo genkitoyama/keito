@@ -492,6 +492,15 @@ textarea:focus {
   padding: 0;
   justify-content: center;
 }
+.qb-menu.aligns {
+  display: grid;
+  grid-template-columns: repeat(3, calc(var(--q) * 1.15));
+}
+.qb-menu.aligns button {
+  height: calc(var(--q) * 1.15);
+  padding: 0;
+  justify-content: center;
+}
 .qb-menu.grid .dot {
   width: calc(var(--q) * 0.7);
   height: calc(var(--q) * 0.7);
