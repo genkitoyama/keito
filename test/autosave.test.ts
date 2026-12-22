@@ -49,6 +49,8 @@ function flaky(board: Doc) {
     removeRevision: async () => {},
     loadPresets: async () => [],
     savePresets: async () => {},
+    loadTabOrder: async () => [],
+    saveTabOrder: async () => {},
   };
   return { backend, box };
 }

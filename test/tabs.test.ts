@@ -82,9 +82,84 @@ describe('the next and the previous tab (⌘⇧] / ⌘⇧[)', () => {
     expect(boardBeside(open('b'), boards, -1)).toBe('free');
   });
 
+  it('goes along the tabs in the order the user has put them', async () => {
+    const { boardBeside } = await import('../src/ui/BoardTabs');
+    const order = ['free', 'c', 'seq', 'b'];
+    expect(boardBeside(open('free'), boards, 1, undefined, order)).toBe('c');
+    expect(boardBeside(open('b'), boards, 1, undefined, order)).toBe('free');
+  });
+
   it('goes nowhere from a board alone in its project, or in none', async () => {
     const { boardBeside } = await import('../src/ui/BoardTabs');
     expect(boardBeside(open('other'), boards, 1)).toBeUndefined();
     expect(boardBeside({ ...blank('x'), meta: { title: 'X', project: '' } }, boards, -1)).toBeUndefined();
+  });
+});
+
+describe('the order of the tabs', () => {
+  const list = [
+    { id: 'seq', title: 'A', kind: 'sequence' as const },
+    { id: 'c', title: 'C' },
+    { id: 'b', title: 'B' },
+  ];
+  const ids = (l: { id: string }[]) => l.map((b) => b.id);
+
+  it('is by kind and title until the user drags one, boards made since then coming last', async () => {
+    const { tabOrder } = await import('../src/ui/BoardTabs');
+    expect(ids(tabOrder(list))).toEqual(['b', 'c', 'seq']);
+    expect(ids(tabOrder(list, ['seq', 'c', 'b']))).toEqual(['seq', 'c', 'b']);
+    expect(ids(tabOrder(list, ['gone', 'seq']))).toEqual(['seq', 'b', 'c']);
+  });
+
+  it('is kept in the storage, in the order last given, beside that of other projects', async () => {
+    const { boot, useStore } = await import('../src/model/store');
+    const { backend } = versionedDisk([{ ...blank('aaa'), meta: { title: 'A', project: 'P' } }]);
+    let kept = ['x', 'y'];
+    backend.loadTabOrder = async () => kept;
+    backend.saveTabOrder = async (order) => void (kept = order);
+    page.storage.set('keito:current', 'aaa');
+    await boot(backend);
+    expect(useStore.getState().tabOrder).toEqual(['x', 'y']);
+    kept = ['y', 'x', 'z']; // another window's, meanwhile
+    useStore.getState().setTabOrder(['bbb', 'aaa']);
+    useStore.getState().setTabOrder(['aaa', 'bbb']);
+    expect(useStore.getState().tabOrder).toEqual(['x', 'y', 'aaa', 'bbb']);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(kept).toEqual(['y', 'x', 'z', 'aaa', 'bbb']);
+  });
+
+  it('goes back to what is stored when it cannot be written', async () => {
+    const { boot, useStore } = await import('../src/model/store');
+    const { backend } = versionedDisk([{ ...blank('aaa'), meta: { title: 'A', project: 'P' } }]);
+    backend.loadTabOrder = async () => ['aaa', 'bbb'];
+    backend.saveTabOrder = async () => Promise.reject(new Error('full'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await boot(backend);
+    useStore.getState().setTabOrder(['bbb', 'aaa']);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(useStore.getState().tabOrder).toEqual(['aaa', 'bbb']);
+    vi.restoreAllMocks();
+  });
+});
+
+describe('a name typed in a tab', () => {
+  it('is the board’s title, as one undo step; an empty one, or another board’s, changes nothing', async () => {
+    const { boot, useStore } = await import('../src/model/store');
+    const { renameOpenBoard } = await import('../src/ui/BoardTabs');
+    const { backend, box } = versionedDisk([{ ...blank('ttt'), meta: { title: 'A', project: 'P' } }]);
+    page.storage.set('keito:current', 'ttt');
+    await boot(backend);
+    const s = () => useStore.getState();
+    renameOpenBoard('ttt', '  ');
+    renameOpenBoard('ttt', 'A');
+    renameOpenBoard('other', 'B');
+    expect(s().past).toHaveLength(0);
+    renameOpenBoard('ttt', ' 配線図 ');
+    expect(s().doc.meta.title).toBe('配線図');
+    expect(s().past).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(box.kept.get('ttt')!.doc.meta.title).toBe('配線図');
+    s().undo();
+    expect(s().doc.meta.title).toBe('A');
   });
 });

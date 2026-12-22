@@ -23,8 +23,8 @@ export function tabStep(e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | '
  * than a load (a key held down) each go one tab further; otherwise from the board on screen.
  */
 export function nextTab(step: 1 | -1): string | undefined {
-  const { doc, boards } = useStore.getState();
-  return boardBeside(doc, boards, step, boardLoading());
+  const { doc, boards, tabOrder } = useStore.getState();
+  return boardBeside(doc, boards, step, boardLoading(), tabOrder);
 }
 
 /** Whether a mouse button, a finger or a pen is down: a drag of any kind may be under way. */

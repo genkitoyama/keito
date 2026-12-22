@@ -206,6 +206,16 @@ pub async fn save_presets(boards: State<'_, Boards>, list: Value) -> Result<(), 
     boards.store().write_presets(&list)
 }
 
+#[tauri::command]
+pub async fn load_tab_order(boards: State<'_, Boards>) -> Result<String, String> {
+    Ok(boards.store().read_tab_order())
+}
+
+#[tauri::command]
+pub async fn save_tab_order(boards: State<'_, Boards>, ids: Value) -> Result<(), String> {
+    boards.store().write_tab_order(&ids)
+}
+
 /// Write a file where the user chose in a save dialog: its bytes as the body, the place in a header.
 #[tauri::command]
 pub async fn write_file(boards: State<'_, Boards>, request: tauri::ipc::Request<'_>) -> Result<(), String> {

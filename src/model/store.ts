@@ -117,6 +117,10 @@ interface State {
   deleteBoard(id: string): void;
   /** Give every board of a project another project name (案件名). */
   renameProject(from: string, to: string): void;
+  /** The order the user has put the tabs in: board ids, of every project in one list (see tabOrder). */
+  tabOrder: string[];
+  /** Put a project's tabs in this order, for good. */
+  setTabOrder(ids: string[]): void;
   /** Settle a conflict: take the board as it is on disk, or write this page's version over it. */
   resolveConflict(choice: 'reload' | 'overwrite'): void;
   /** Keep the board as it stands now in its history under a name, for good. */
@@ -154,6 +158,8 @@ let stored: Doc | null = null;
 let timer: number | undefined;
 /** The live board, set aside while an old revision is on screen. */
 let live: Doc | null = null;
+/** Writes of the order of the tabs, one after another. */
+let ordering: Promise<void> = Promise.resolve();
 
 export const useStore = create<State>((set, get) => ({
   doc: emptyDoc(),
@@ -175,6 +181,7 @@ export const useStore = create<State>((set, get) => ({
   saveError: null,
   notice: null,
   presets: [],
+  tabOrder: [],
   others: [],
   placing: null,
   setPlacing: (placing) => set({ placing, ...(placing ? { tool: 'select' as Tool } : {}) }),
@@ -377,6 +384,22 @@ export const useStore = create<State>((set, get) => ({
       }
       if (missed.length) void tell(`次のボードは案件名を変えられませんでした（ほかで更新中など）: ${missed.join('、')}`);
     }),
+  setTabOrder: (ids) => {
+    const placed = (all: string[]): string[] => [...all.filter((id) => !ids.includes(id)), ...ids];
+    // On screen at once; written one after another, so that the last order given is the one kept.
+    set({ tabOrder: placed(get().tabOrder) });
+    ordering = ordering.then(() =>
+      run(async (b) => {
+        try {
+          // Read anew first: another window may have ordered the tabs of another project.
+          await b.saveTabOrder(placed(await b.loadTabOrder()));
+        } catch (e) {
+          set({ tabOrder: await b.loadTabOrder().catch(() => get().tabOrder) });
+          throw e;
+        }
+      }),
+    );
+  },
   resolveConflict: (choice) =>
     void run(async (b) => {
       const mine = get().doc;
@@ -1069,7 +1092,7 @@ export async function boot(given?: Backend): Promise<void> {
       doc = docs[0];
       boards = await backend.list();
     }
-    useStore.setState({ boards, mode: backend.mode, ready: true, presets: await backend.loadPresets().catch(() => []) });
+    useStore.setState({ boards, mode: backend.mode, ready: true, presets: await backend.loadPresets().catch(() => []), tabOrder: await backend.loadTabOrder().catch(() => []) });
     listen(backend);
     show(doc);
   } catch (e) {
@@ -1119,10 +1142,14 @@ window.addEventListener('focus', () => {
   // Coming back with nothing unsaved: just look. A conflict is only claimed when something changed.
   if (s.ready && !s.viewing && !s.editing && s.doc === stored) void run(pickUp);
   // Other boards may have changed too (another tab, browser storage has no events): new ones,
-  // other titles or projects for the tabs, and the project's boards themselves.
+  // other titles or projects for the tabs, another order of them, and the project's boards themselves.
   if (s.ready && !s.viewing)
     void run(async (b) => {
-      useStore.setState({ boards: await b.list() });
+      await ordering;
+      const before = useStore.getState().tabOrder;
+      const [boards, tabOrder] = await Promise.all([b.list(), b.loadTabOrder().catch(() => before)]);
+      // Tabs moved here while it was read stay as they were put.
+      useStore.setState((now) => ({ boards, tabOrder: now.tabOrder === before ? tabOrder : now.tabOrder }));
       await readProject();
     });
 });

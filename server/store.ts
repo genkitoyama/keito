@@ -293,9 +293,9 @@ export function store(root: string) {
       });
     },
 
-    /** The user's own device presets, shared by every board. */
-    writePresets(text: string): void {
-      locked(root, () => writeWhole(path.join(root, 'presets.json'), text));
+    /** A list kept beside the boards: the user's device presets, the order of the tabs. */
+    writeList(file: 'presets.json' | 'tab-order.json', text: string): void {
+      locked(root, () => writeWhole(path.join(root, file), text));
     },
 
     /** A state from a board's history (revisions/<id>.json). */

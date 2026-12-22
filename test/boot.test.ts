@@ -32,6 +32,8 @@ describe('starting on a folder whose boards cannot be read', () => {
       removeRevision: async () => {},
       loadPresets: async () => [],
       savePresets: async () => {},
+      loadTabOrder: async () => [],
+      saveTabOrder: async () => {},
     } as unknown as Backend;
     await boot(backend);
     expect(saved).toEqual([]);

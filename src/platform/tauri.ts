@@ -12,7 +12,7 @@ import { isCatcher } from '../ui/keys';
 import { listenTabKeys } from '../ui/tabKeys';
 import type { Doc, UserPreset } from '../model/types';
 import { type Platform, shortcuts, usePlatform } from './io';
-import { type Backend, type BoardInfo, type BoardNews, Conflict, Gone, type TrashedBoard, WRITER, assetOf } from './storage';
+import { type Backend, type BoardInfo, type BoardNews, Conflict, Gone, type TrashedBoard, WRITER, assetOf, readTabOrder } from './storage';
 import { offerUpdate, startUpdate } from './update';
 
 /**
@@ -85,6 +85,8 @@ const desktop: Backend = {
     return Array.isArray(v) ? (v as UserPreset[]).map(upgradePreset) : [];
   },
   savePresets: (list) => invoke('save_presets', { list }),
+  loadTabOrder: async () => readTabOrder(JSON.parse(await invoke<string>('load_tab_order'))),
+  saveTabOrder: (ids) => invoke('save_tab_order', { ids }),
   watch: (news) => {
     let stop: (() => void) | null = null;
     let stopped = false;

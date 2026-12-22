@@ -153,6 +153,8 @@ pub fn run() {
             commands::put_asset,
             commands::load_presets,
             commands::save_presets,
+            commands::load_tab_order,
+            commands::save_tab_order,
             commands::write_file,
             commands::read_file,
             commands::pick_save,
