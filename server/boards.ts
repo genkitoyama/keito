@@ -11,6 +11,7 @@ import { Busy, Conflict, Gone, ID, SERVER_FILE, boardsRoot, removeFile, store } 
  *   boards/<title>__<id>/assets/<hash>.<ext>
  *   boards/<title>__<id>/revisions/<revision id>.json
  *   boards/presets.json            (the user's own device presets)
+ *   boards/tab-order.json          (board ids, in the order the user has put the tabs in)
  *
  * The folder is named after the board's title so it reads well in Finder and
  * in git; the id after the double underscore is what URLs and the API use, so
@@ -24,6 +25,8 @@ const MIME: Record<string, string> = {
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
 };
+/** The lists kept beside the boards, by their name in the API. */
+const LISTS = { presets: 'presets.json', 'tab-order': 'tab-order.json' } as const;
 const MAX_BODY = 64 * 1024 * 1024;
 const ASSET = /^[A-Za-z0-9_-]{1,80}\.(png|jpe?g|gif|webp|svg)$/;
 
@@ -97,9 +100,10 @@ export function keitoBoards(root = boardsRoot()): Plugin {
       res.statusCode = 400;
       return void res.end();
     }
-    // The user's own device presets, shared by every board: boards/presets.json.
-    if (parts[0] === 'api' && parts[1] === 'presets' && parts.length === 2) {
-      const file = path.join(root, 'presets.json');
+    // The lists shared by every board: /api/presets and /api/tab-order.
+    if (parts[0] === 'api' && (parts[1] === 'presets' || parts[1] === 'tab-order') && parts.length === 2) {
+      const name = LISTS[parts[1]];
+      const file = path.join(root, name);
       try {
         if (req.method === 'GET') {
           res.setHeader('Content-Type', 'application/json');
@@ -109,7 +113,7 @@ export function keitoBoards(root = boardsRoot()): Plugin {
         if (req.method === 'PUT') {
           const list = JSON.parse((await readBody(req)).toString('utf8'));
           if (!Array.isArray(list)) throw new Error('not a list');
-          boards.writePresets(JSON.stringify(list, null, 2));
+          boards.writeList(name, JSON.stringify(list, null, 2));
           res.statusCode = 204;
           return void res.end();
         }

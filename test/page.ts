@@ -57,6 +57,8 @@ export function versionedDisk(boards: Doc[]) {
     removeRevision: async () => {},
     loadPresets: async () => [],
     savePresets: async () => {},
+    loadTabOrder: async () => [],
+    saveTabOrder: async () => {},
   };
   return { backend, box };
 }

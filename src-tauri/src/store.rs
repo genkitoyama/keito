@@ -5,6 +5,7 @@
 //!   <root>/<title>__<id>/assets/<hash>.<ext>
 //!   <root>/<title>__<id>/revisions/<state id>.json
 //!   <root>/presets.json
+//!   <root>/tab-order.json
 //!   <root>/.trash/<title>__<id>-<when deleted>/
 //!
 //! Every write bumps `serial` in board.json. A writer says which serial its change was made on; a
@@ -391,15 +392,33 @@ impl Store {
     }
 
     pub fn read_presets(&self) -> String {
-        fs::read_to_string(self.root.join("presets.json")).unwrap_or_else(|_| "[]".into())
+        self.read_list("presets.json")
     }
 
     pub fn write_presets(&self, list: &Value) -> Result<(), String> {
+        self.write_list("presets.json", list)
+    }
+
+    /// The order the user has put the tabs in: board ids, of every project in one list.
+    pub fn read_tab_order(&self) -> String {
+        self.read_list("tab-order.json")
+    }
+
+    pub fn write_tab_order(&self, ids: &Value) -> Result<(), String> {
+        self.write_list("tab-order.json", ids)
+    }
+
+    /// A list kept beside the boards; empty when there is none yet.
+    fn read_list(&self, file: &str) -> String {
+        fs::read_to_string(self.root.join(file)).unwrap_or_else(|_| "[]".into())
+    }
+
+    fn write_list(&self, file: &str, list: &Value) -> Result<(), String> {
         if !list.is_array() {
             return Err("not a list".into());
         }
         let _held = lock(&self.root, WAIT)?;
-        write_atomic(&self.root.join("presets.json"), &serde_json::to_string_pretty(list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        write_atomic(&self.root.join(file), &serde_json::to_string_pretty(list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
     }
 }
 
@@ -551,6 +570,17 @@ mod tests {
         assert_eq!(doc["nodes"].as_array().unwrap().len(), 60);
         assert_eq!(serial_of(&doc), 61);
         assert!(!s.root.join(LOCK).exists());
+    }
+
+    #[test]
+    fn keeps_the_order_of_the_tabs_beside_the_boards() {
+        let s = temp();
+        assert_eq!(s.read_tab_order(), "[]");
+        s.write_tab_order(&json!(["b", "a"])).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&s.read_tab_order()).unwrap(), json!(["b", "a"]));
+        assert!(s.write_tab_order(&json!({ "a": 1 })).is_err());
+        assert_eq!(s.read_presets(), "[]");
+        assert!(s.list().is_empty());
     }
 
     #[test]

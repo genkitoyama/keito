@@ -74,7 +74,13 @@ export interface Backend {
   /** The user's own device presets, shared by all boards. */
   loadPresets(): Promise<UserPreset[]>;
   savePresets(list: UserPreset[]): Promise<void>;
+  /** The order the user has put the tabs in: board ids, of every project in one list (see tabOrder). */
+  loadTabOrder(): Promise<string[]>;
+  saveTabOrder(ids: string[]): Promise<void>;
 }
+
+/** A stored tab order, whatever the file or the browser held. */
+export const readTabOrder = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
 /** A board on disk was written by someone else (the command line, another tab) since it was read. */
 export class Conflict extends Error {
@@ -259,6 +265,14 @@ export const local: Backend = {
     }
   },
   savePresets: async (list) => localStorage.setItem('keito:presets', JSON.stringify(list)),
+  loadTabOrder: async () => {
+    try {
+      return readTabOrder(JSON.parse(localStorage.getItem('keito:tab-order') ?? '[]'));
+    } catch {
+      return [];
+    }
+  },
+  saveTabOrder: async (ids) => localStorage.setItem('keito:tab-order', JSON.stringify(ids)),
 };
 
 /**
@@ -366,6 +380,10 @@ const server: Backend = {
   },
   savePresets: async (list) => {
     await ok(await fetch('/api/presets', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(list) }));
+  },
+  loadTabOrder: async () => readTabOrder(await (await ok(await fetch('/api/tab-order'))).json()),
+  saveTabOrder: async (ids) => {
+    await ok(await fetch('/api/tab-order', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ids) }));
   },
 };
 
