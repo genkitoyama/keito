@@ -102,7 +102,7 @@ export function TopBar() {
       <span className="sep" />
       <button disabled={!canUndo} onClick={() => st().undo()} data-tip="元に戻す（⌘Z）" aria-label="元に戻す" className="ghost icon">{ICON.undo}</button>
       <button disabled={!canRedo} onClick={() => st().redo()} data-tip="やり直す（⇧⌘Z）" aria-label="やり直す" className="ghost icon">{ICON.redo}</button>
-      <button className="ghost" disabled={viewing} onClick={() => st().setDoc(tidy(st().doc))} data-tip="整頓: 機材の高さをそろえて線をまっすぐにし、折れ位置を並べ直す（⌘Z で戻せます）">
+      <button className="ghost" disabled={viewing} onClick={() => st().setDoc(tidy(st().doc))} data-tip="整頓: 機材の列・間隔・高さをそろえて線をまっすぐにし、折れ位置を並べ直す（⌘Z で戻せます）">
         {ICON.tidy}
         整頓
       </button>

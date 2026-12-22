@@ -407,3 +407,71 @@ cables:
     expect(through(board())).toBe(0);
   });
 });
+
+describe('boxes nearly in line', () => {
+  const stack = (rows: [string, number, number][], more = '') =>
+    fromYaml(
+      `kind: system
+areas:
+  - { name: 棚, rect: [0, 0, 300, 900] }
+devices:
+${rows.map(([id, x, y]) => `  - { id: ${id}, name: ${id}, area: 棚, in: [IN:lan], pos: [${x}, ${y}] }`).join('\n')}
+${more}`,
+      blank('stack'),
+    );
+  const box = (d: Doc, id: string) => nodeRect(d.nodes.find((n) => n.id === id)!);
+  const gap = (d: Doc, upper: string, lower: string) => box(d, lower).y - (box(d, upper).y + box(d, upper).h);
+
+  it('share an axis and the space between them', () => {
+    const after = tidy(stack([['a', 60, 60], ['b', 71, 160], ['c', 52, 285], ['d', 60, 380]]));
+    expect(new Set(['a', 'b', 'c', 'd'].map((id) => box(after, id).x)).size).toBe(1);
+    const gaps = [gap(after, 'a', 'b'), gap(after, 'b', 'c'), gap(after, 'c', 'd')];
+    expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThanOrEqual(1);
+  });
+
+  it('keep a gap plainly wider than the rest: it sets one group off from another', () => {
+    const doc = stack([['a', 60, 60], ['b', 60, 150], ['c', 60, 480], ['d', 60, 575]]);
+    const after = tidy(doc);
+    expect(gap(after, 'b', 'c')).toBeGreaterThan(gap(after, 'a', 'b') * 3);
+  });
+
+  it('are set apart when they touch or overlap', () => {
+    const after = tidy(stack([['a', 60, 60], ['b', 60, 112], ['c', 60, 300]]));
+    expect(gap(after, 'a', 'b')).toBeGreaterThanOrEqual(16);
+    expect(gap(after, 'b', 'c')).toBeGreaterThanOrEqual(16);
+  });
+
+  it('line up with the column above them when they stand in no area', () => {
+    const after = tidy(stack([['a', 60, 60], ['b', 60, 160]], "  - { id: out, name: 外, in: [IN:lan], pos: [74, 1000] }\n"));
+    expect(box(after, 'out').x).toBe(box(after, 'a').x);
+  });
+
+  it('come out the same when tidied again, with no change to undo', () => {
+    const settled = tidy(stack([['a', 60, 60], ['b', 71, 160], ['c', 52, 285], ['d', 60, 380]]));
+    expect(tidy(settled)).toBe(settled);
+    for (const seed of [3, 11]) {
+      const once = tidy(nudged(system(), seed));
+      expect(tidy(once)).toBe(once);
+    }
+  });
+});
+
+describe('a line a small step off straight', () => {
+  it('runs straight, wherever the boxes at its ends stand in their columns', () => {
+    const doc = fromYaml(
+      `kind: system
+devices:
+  - { id: a1, name: A1, out: [OUT:lan], pos: [0, 0] }
+  - { id: a2, name: A2, out: [OUT:lan], pos: [0, 120] }
+  - { id: b1, name: B1, in: [IN:lan], pos: [400, 9] }
+  - { id: b2, name: B2, in: [IN:lan], pos: [400, 106] }
+cables:
+  - { id: one, from: a1.OUT, to: b1.IN, type: lan }
+  - { id: two, from: a2.OUT, to: b2.IN, type: lan }
+`,
+      blank('steps'),
+    );
+    const routes = routeEdges(tidy(doc));
+    for (const id of ['one', 'two']) expect(routes.get(id)!.length).toBe(2);
+  });
+});
