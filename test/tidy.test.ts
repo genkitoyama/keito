@@ -25,7 +25,20 @@ describe('tidy', () => {
     const drawn = doc.edges.filter((e) => e.route);
     expect(drawn.length).toBeGreaterThan(0);
     const after = tidy(doc);
-    for (const e of drawn) expect(after.edges.find((x) => x.id === e.id)!.route).toEqual(e.route);
+    const at = (d: Doc, id: string) => {
+      const { x, y } = d.nodes.find((n) => n.id === id)!;
+      return { x, y };
+    };
+    const turns = (d: Doc, id: string) => {
+      const pts = routeEdges(d).get(id)!;
+      return pts.slice(1).map((p, i) => [Math.sign(p.x - pts[i].x), Math.sign(p.y - pts[i].y)]);
+    };
+    for (const e of drawn) {
+      const still = [e.from.node, e.to.node].every((id) => JSON.stringify(at(after, id)) === JSON.stringify(at(doc, id)));
+      if (still) expect(after.edges.find((x) => x.id === e.id)!.route).toEqual(e.route);
+      // Where making room moved an end, the line goes with it, turning as it was drawn to.
+      expect(turns(after, e.id)).toEqual(turns(doc, e.id));
+    }
   });
 
   it('never leaves the wiring more tangled than it found it', () => {
@@ -405,5 +418,156 @@ cables:
 
   it('goes round the area rather than through it', () => {
     expect(through(board())).toBe(0);
+  });
+});
+
+describe('boxes nearly in line', () => {
+  const stack = (rows: [string, number, number][], more = '') =>
+    fromYaml(
+      `kind: system
+areas:
+  - { name: 棚, rect: [0, 0, 300, 900] }
+devices:
+${rows.map(([id, x, y]) => `  - { id: ${id}, name: ${id}, area: 棚, in: [IN:lan], pos: [${x}, ${y}] }`).join('\n')}
+${more}`,
+      blank('stack'),
+    );
+  const box = (d: Doc, id: string) => nodeRect(d.nodes.find((n) => n.id === id)!);
+  const gap = (d: Doc, upper: string, lower: string) => box(d, lower).y - (box(d, upper).y + box(d, upper).h);
+
+  it('share an axis and the space between them', () => {
+    const after = tidy(stack([['a', 60, 60], ['b', 71, 160], ['c', 52, 285], ['d', 60, 380]]));
+    expect(new Set(['a', 'b', 'c', 'd'].map((id) => box(after, id).x)).size).toBe(1);
+    const gaps = [gap(after, 'a', 'b'), gap(after, 'b', 'c'), gap(after, 'c', 'd')];
+    expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThanOrEqual(1);
+  });
+
+  it('keep a gap plainly wider than the rest: it sets one group off from another', () => {
+    const doc = stack([['a', 60, 60], ['b', 60, 150], ['c', 60, 480], ['d', 60, 575]]);
+    const after = tidy(doc);
+    expect(gap(after, 'b', 'c')).toBeGreaterThan(gap(after, 'a', 'b') * 3);
+  });
+
+  it('are set apart when they touch or overlap', () => {
+    const after = tidy(stack([['a', 60, 60], ['b', 60, 112], ['c', 60, 300]]));
+    expect(gap(after, 'a', 'b')).toBeGreaterThanOrEqual(16);
+    expect(gap(after, 'b', 'c')).toBeGreaterThanOrEqual(16);
+  });
+
+  it('line up with the column above them when they stand in no area', () => {
+    const after = tidy(stack([['a', 60, 60], ['b', 60, 160]], "  - { id: out, name: 外, in: [IN:lan], pos: [74, 1000] }\n"));
+    expect(box(after, 'out').x).toBe(box(after, 'a').x);
+  });
+
+  it('come out the same when tidied again, with no change to undo', () => {
+    const settled = tidy(stack([['a', 60, 60], ['b', 71, 160], ['c', 52, 285], ['d', 60, 380]]));
+    expect(tidy(settled)).toBe(settled);
+    for (const seed of [3, 11]) {
+      const once = tidy(nudged(system(), seed));
+      expect(tidy(once)).toBe(once);
+    }
+  });
+});
+
+describe('a line a small step off straight', () => {
+  it('runs straight, wherever the boxes at its ends stand in their columns', () => {
+    const doc = fromYaml(
+      `kind: system
+devices:
+  - { id: a1, name: A1, out: [OUT:lan], pos: [0, 0] }
+  - { id: a2, name: A2, out: [OUT:lan], pos: [0, 120] }
+  - { id: b1, name: B1, in: [IN:lan], pos: [400, 9] }
+  - { id: b2, name: B2, in: [IN:lan], pos: [400, 106] }
+cables:
+  - { id: one, from: a1.OUT, to: b1.IN, type: lan }
+  - { id: two, from: a2.OUT, to: b2.IN, type: lan }
+`,
+      blank('steps'),
+    );
+    const routes = routeEdges(tidy(doc));
+    for (const id of ['one', 'two']) expect(routes.get(id)!.length).toBe(2);
+  });
+});
+
+describe('a grid of notes', () => {
+  it('keeps its columns when the gaps along one row are not all alike', () => {
+    const at = [[0, 0], [180, 0], [380, 0], [0, 110], [180, 110], [380, 110]];
+    const doc = fromYaml(`shapes:\n${at.map(([x, y], i) => `  - { id: s${i}, shape: rect, text: S${i}, pos: [${x}, ${y}], size: [140, 70] }`).join('\n')}\n`, blank('grid'));
+    const after = tidy(doc);
+    expect(after.nodes.map((n) => [n.x, n.y])).toEqual(at);
+  });
+});
+
+describe('the drawing as a whole', () => {
+  /** Areas side by side with three lines turning between them, one more down past an area below, and a banner over them. */
+  const board = () =>
+    fromYaml(
+      `kind: system
+areas:
+  - { name: 裏, rect: [0, 0, 700, 400] }
+  - { name: 表, rect: [760, 0, 320, 470] }
+  - { name: 回線, rect: [360, 460, 320, 160] }
+devices:
+  - { id: rt, name: RT, area: 裏, out: [A:lan, B:lan], pos: [40, 60] }
+  - { id: low, name: LOW, area: 裏, in: [IN:lan], pos: [40, 250] }
+  - { id: pc, name: PC, area: 裏, in: [IN:lan], out: [O1:video, O2:video, O3:video], pos: [400, 60] }
+  - { id: m1, name: M1, area: 表, in: [IN:video], pos: [800, 90] }
+  - { id: m2, name: M2, area: 表, in: [IN:video], pos: [800, 210] }
+  - { id: m3, name: M3, area: 表, in: [IN:video], pos: [800, 330] }
+  - { id: net, name: NET, area: 回線, in: [IN:lan], pos: [400, 520] }
+cables:
+  - { id: in, from: rt.A, to: pc.IN, type: lan }
+  - { id: v1, from: pc.O1, to: m1.IN, type: video }
+  - { id: v2, from: pc.O2, to: m2.IN, type: video, route: [[705, 0], [705, 0]] }
+  - { id: v3, from: pc.O3, to: m3.IN, type: video, route: [[698, 0], [698, 0]] }
+  - { id: wan, from: rt.B, to: net.IN, type: lan, route: [[355, 0], [355, 0]] }
+shapes:
+  - { id: bar, shape: rect, text: 見出し, pos: [12, -80], size: [1010, 40] }
+  - { id: foot, shape: rect, text: 補足, pos: [40, 700], size: [140, 60] }
+`,
+      blank('whole'),
+    );
+  const frames = (d: Doc) => d.nodes.filter((n) => n.type === 'frame');
+  const named = (d: Doc, name: string) => nodeRect(frames(d).find((n) => n.text === name)!);
+  /** How near a line's stretches down come to the side of an area they run along. */
+  const berth = (d: Doc) =>
+    Math.min(
+      ...[...routeEdges(d).values()].flatMap((pts) =>
+        pts.slice(1).flatMap((p, i) => {
+          const q = pts[i];
+          if (Math.abs(p.x - q.x) > 0.5) return [];
+          return frames(d).map(nodeRect).filter((r) => Math.min(Math.max(p.y, q.y), r.y + r.h) - Math.max(Math.min(p.y, q.y), r.y) > 1).flatMap((r) => [Math.abs(r.x - p.x), Math.abs(r.x + r.w - p.x)]);
+        }),
+      ),
+    );
+
+  it('keeps lines off the borders of areas, those with bends of their own too', () => {
+    const doc = board();
+    expect(berth(doc)).toBeLessThan(10);
+    const after = tidy(doc);
+    expect(berth(after)).toBeGreaterThanOrEqual(15);
+    // Moved aside, not laid another way.
+    for (const id of ['v2', 'v3', 'wan']) expect(routeEdges(after).get(id)!.length).toBe(4);
+  });
+
+  it('has areas share edges, and the banner over them start and end where they do', () => {
+    const after = tidy(board());
+    const [back, front, line] = ['裏', '表', '回線'].map((name) => named(after, name));
+    expect(back.y + back.h).toBeCloseTo(front.y + front.h, 0);
+    expect(line.x + line.w).toBeCloseTo(back.x + back.w, 0);
+    expect(line.y - (back.y + back.h)).toBeGreaterThanOrEqual(40);
+    const bar = nodeRect(after.nodes.find((n) => n.id === 'bar')!);
+    expect(bar.x).toBeCloseTo(back.x, 0);
+    expect(bar.x + bar.w).toBeCloseTo(front.x + front.w, 0);
+  });
+
+  it('is settled at one press', () => {
+    const after = tidy(board());
+    expect(tidy(after)).toBe(after);
+  });
+
+  it('leaves a note clear below the areas where it is, however the areas over it move', () => {
+    const after = tidy(board());
+    expect(after.nodes.find((n) => n.id === 'foot')).toMatchObject({ y: 700 });
   });
 });

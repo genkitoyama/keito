@@ -1,8 +1,9 @@
 import { deviceTagRects } from './badges';
-import { anchorOf, captionBox, center, frameOf, frameTitles, isTagged, isUnderlay, nodeRect, obstaclesOf, portFronts, routeEdges, simplify, tagChips } from './geometry';
-import { placeLabels } from './labels';
+import { GRID, anchorOf, captionBox, center, contains, frameOf, frameTitles, isTagged, isUnderlay, nodeRect, obstaclesOf, portFronts, routeEdges, simplify, tagChips } from './geometry';
+import { edgeLabel, labelFont, labelSize, placeLabels } from './labels';
 import { EDGE_ROOM, JOG, bordersOf, facing, isH, roomAround, routeClear, segmentsOf, trespass, unjog } from './router';
 import { kindOf } from './kinds';
+import { UI_FONT } from './text';
 import type { Doc, Edge, Node, Port, Pt, Rect } from './types';
 
 const COLUMN = 60; // nodes whose centres are this close in x share a column
@@ -10,6 +11,7 @@ const FRAME_GAP = 60; // space between area frames stacked in a column
 const PAD = 40; // space between an area frame and what it holds
 const EDGE = 120; // frame edges in neighbouring columns this close are made to line up
 const ROW_REACH = 200; // loose items further apart than this are not a row
+const ROW_OVER = 12; // loose boxes of a kind in a row that overlap by no more than this were meant to stand side by side
 const ROW_EVEN = 40; // gaps this close to each other are made equal
 const TRIM = 16; // least space between an area frame and the tags hanging off what it holds
 
@@ -618,22 +620,34 @@ function rows(doc: Doc, nodes: Map<string, Node>): void {
       const a = nodeRect(row[row.length - 1]);
       const b = nodeRect(n);
       const shared = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
-      if (b.x >= a.x + a.w && b.x - (a.x + a.w) <= ROW_REACH && shared >= Math.min(a.h, b.h) / 2) row.push(n);
+      const over = row[row.length - 1].type === n.type ? ROW_OVER : 0;
+      if (b.x >= a.x + a.w - over && b.x - (a.x + a.w) <= ROW_REACH && shared >= Math.min(a.h, b.h) / 2) row.push(n);
     }
     if (row.length < 2) continue;
     for (const n of row) used.add(n.id);
     const top = Math.min(...row.map((n) => n.y));
     const gaps = row.slice(1).map((n, i) => n.x - (row[i].x + nodeRect(row[i]).w));
     const even = row.length > 2 && Math.max(...gaps) - Math.min(...gaps) <= ROW_EVEN;
-    const gap = Math.round(gaps.reduce((sum, g) => sum + g, 0) / gaps.length / 10) * 10;
+    const gap = Math.max(GRID, Math.round(gaps.reduce((sum, g) => sum + g, 0) / gaps.length / 10) * 10);
     const before = new Map(nodes);
+    // In a grid of them, each is in a column too: evening out one row would take it out of its column.
+    const grid = row.slice(1).some((n) => loose.some((m) => !row.includes(m) && Math.abs(m.y - n.y) <= STACK_REACH && AXES.some((axis) => Math.abs(axis(nodeRect(m)) - axis(nodeRect(n))) <= 0.5)));
     let x = row[0].x;
-    for (const n of row) {
-      nodes.set(n.id, { ...n, x: even ? x : n.x, y: top });
+    let pushed = 0;
+    for (const [i, n] of row.entries()) {
+      // Two that all but touch are set apart, and the rest of the row goes along; two that touch are meant to.
+      if (i && gaps[i - 1] > 1 && gaps[i - 1] < BERTH) pushed += BERTH - gaps[i - 1];
+      nodes.set(n.id, { ...n, x: grid ? n.x : even || Math.min(...gaps) < 0 ? x : n.x + pushed, y: top });
       x += nodeRect(n).w + gap;
     }
-    // Lining up must never put something on top of something else.
-    if (collision({ ...doc, nodes: doc.nodes.map((n) => before.get(n.id)!) }, nodes)) for (const n of row) nodes.set(n.id, before.get(n.id)!);
+    // Lining up must never put something on top of something else: where there is no room at the
+    // highest of their tops, the lowest is tried.
+    const was = { ...doc, nodes: doc.nodes.map((n) => before.get(n.id)!) };
+    const low = Math.max(...row.map((n) => n.y));
+    if (collision(was, nodes)) for (const n of row) nodes.set(n.id, { ...nodes.get(n.id)!, y: low });
+    // With no room at either, they are at least spaced evenly where they are.
+    if (collision(was, nodes)) for (const n of row) nodes.set(n.id, { ...nodes.get(n.id)!, y: n.y });
+    if (collision(was, nodes)) for (const n of row) nodes.set(n.id, before.get(n.id)!);
   }
 }
 
@@ -1007,13 +1021,683 @@ function reorder(doc: Doc): Doc {
   return ported;
 }
 
-function pass(doc: Doc): Doc {
+/** Boxes this near to level with each other (their tops, or their middles) are meant to be level. */
+const LEVEL = 24;
+/** Things in no area further apart than this, one above the other, are not a column. */
+const STACK_REACH = 240;
+/** Room kept between the tags hanging off a box and the next box in its column. */
+const TAG_ROOM = 6;
+/** Boxes one above the other closer than this read as one. */
+const TIGHT = 16;
+/** The most changes one pass of alignment keeps; the next pass goes on from there. */
+const ALIGN_AT_MOST = 60;
+/** What putting a box in line may cost the wiring: a little more length, never a bend or a crossing. */
+const SLACK = 20;
+
+/** Each stretch of a line with bends of its own: which way it goes, and how far. */
+type Shape = { dx: number; dy: number }[];
+const shapeOf = (pts: Pt[]): Shape => pts.slice(1).map((p, i) => ({ dx: p.x - pts[i].x, dy: p.y - pts[i].y }));
+
+/** The shapes of the lines drawn along bends of their own (one whose bends no longer fit is laid like any other). */
+function shapes(doc: Doc): Map<string, Shape> {
+  const routes = routeEdges(doc);
+  const out = new Map<string, Shape>();
+  for (const e of doc.edges) {
+    const pts = routes.get(e.id);
+    if (!e.route || e.route.length < 2 || !pts || isTagged(doc, e)) continue;
+    const mid = pts.slice(1, -1);
+    if (mid.length === e.route.length && mid.every((p, i) => Math.abs(p.x - e.route![i].x) < 0.5 || Math.abs(p.y - e.route![i].y) < 0.5)) out.set(e.id, shapeOf(pts));
+  }
+  return out;
+}
+
+/** Whether these lines still turn the same ways as they did, with no small step new in them. */
+function keepsShapes(doc: Doc, drawn: Map<string, Shape>): boolean {
+  if (!drawn.size) return true;
+  const routes = routeEdges(doc);
+  const same = (was: number, now: number) => Math.abs(now - was) < 0.5 || Math.abs(now) < 0.5 || (Math.sign(now) === Math.sign(was) && Math.abs(was) > 0.5 && (Math.abs(now) >= JOG || Math.abs(now) >= Math.abs(was)));
+  for (const [id, was] of drawn) {
+    const now = shapeOf(routes.get(id) ?? []);
+    if (now.length !== was.length || !now.every((d, i) => same(was[i].dx, d.dx) && same(was[i].dy, d.dy))) return false;
+  }
+  return true;
+}
+
+/** A column of boxes in one area (or in none), top to bottom. */
+interface Column {
+  frame: string;
+  ids: string[];
+}
+
+/** The columns boxes stand in, area by area, each from left to right; things in no area by how near they are, too. */
+function columnsOf(doc: Doc, nodes: Map<string, Node>): Column[] {
+  const groups = new Map<string, string[]>();
+  for (const n of doc.nodes) {
+    // A caption is put where it reads best and a junction where its lines meet: neither is lined up.
+    if (n.type === 'frame' || n.type === 'junction' || n.type === 'text') continue;
+    const key = frameOf(doc, n)?.id ?? '';
+    groups.set(key, [...(groups.get(key) ?? []), n.id]);
+  }
+  const at = (id: string) => nodeRect(nodes.get(id)!);
+  const out: Column[] = [];
+  for (const [frame, ids] of groups) {
+    const cols: string[][] = [];
+    let start = -Infinity;
+    for (const id of [...ids].sort((p, q) => center(at(p)).x - center(at(q)).x)) {
+      if (center(at(id)).x - start > COLUMN) {
+        cols.push([]);
+        start = center(at(id)).x;
+      }
+      cols[cols.length - 1].push(id);
+    }
+    for (const col of cols) {
+      let run: string[] = [];
+      for (const id of col.sort((p, q) => at(p).y - at(q).y)) {
+        const above = run.length ? at(run[run.length - 1]) : null;
+        if (!frame && above && at(id).y - (above.y + above.h) > STACK_REACH) {
+          out.push({ frame, ids: run });
+          run = [];
+        }
+        run.push(id);
+      }
+      out.push({ frame, ids: run });
+    }
+  }
+  return out;
+}
+
+/** The ways boxes in a column can line up: by their middles, or (in no area) by their left edges. */
+const AXES: ((r: Rect) => number)[] = [(r) => r.x + r.w / 2, (r) => r.x];
+
+/** How many of these stand apart from where most of them do. */
+const astray = (at: number[]): number => at.length - Math.max(...at.map((v) => at.filter((w) => Math.abs(v - w) <= 0.5).length));
+
+/**
+ * The finish: boxes that are nearly, but not quite, in line are put in line. In each column they
+ * share an axis; gaps nearly the same along it become the same, wide enough for the tags hanging
+ * between the boxes; boxes side by side and nearly level become level; and columns nearly evenly
+ * apart become so. One change is tried at a time, and kept only when it leaves fewer such slips,
+ * puts nothing on top of anything and leaves the wiring as good (never above `most`): one that does
+ * not work out takes no other down with it. A gap plainly wider than the rest is the author's, and
+ * stays; so does the shape of a line with bends of its own, drawn by hand or laid before.
+ */
+function align(doc: Doc, most: number): Doc {
+  if (doc.edges.length >= WEIGH_UP_TO) return doc;
+  const drawn = shapes(doc);
+  const hangs = reach(doc);
+  const at = (m: Map<string, Node>, id: string) => nodeRect(m.get(id)!);
+  const gapsOf = (m: Map<string, Node>, ids: string[]) => ids.slice(1).map((id, i) => at(m, id).y - (at(m, ids[i]).y + at(m, ids[i]).h));
+  /** The least gap between two boxes, one above the other, that the tags between them fit in. */
+  const least = (upper: string, lower: string) => {
+    const tags = (hangs.get(upper)?.b ?? 0) + (hangs.get(lower)?.t ?? 0);
+    // Notes, pictures and shapes may be meant to touch, or to lie on something.
+    const devices = [upper, lower].every((id) => kinds.get(id) === 'device');
+    return Math.max(tags ? tags + TAG_ROOM : 0, devices ? TIGHT : 0);
+  };
+  const kinds = new Map(doc.nodes.map((n) => [n.id, n.type]));
+  const wires = doc.edges.filter((e) => !isTagged(doc, e));
+  /** Whether a line runs straight across between its ends: moving one of them up or down would bend it. */
+  const straight = (m: Map<string, Node>, e: Edge): boolean => {
+    const t = ends(m, e);
+    return !!t && isH(t.pa.dir) && isH(t.pb.dir) && Math.abs(t.pa.y - t.pb.y) < 0.5;
+  };
+  /** How far apart in height the ends of a line across are, when that is a slip: near enough to run straight, but not quite. */
+  const step = (m: Map<string, Node>, e: Edge): number => {
+    const t = ends(m, e);
+    if (!t || t.a.type === 'junction' || t.b.type === 'junction' || !(facing(t.pa, t.pb) || facing(t.pb, t.pa))) return 0;
+    const dy = t.pb.y - t.pa.y;
+    return Math.abs(dy) > 0.5 && Math.abs(dy) <= LEVEL ? dy : 0;
+  };
+  /**
+   * How far a column in no area is from the nearest box in one it could stand in line with; 0 when
+   * it does, when none is near, or when the column is part of a row, which is spaced as a row.
+   */
+  const aside = (m: Map<string, Node>, ids: string[], columns: Column[]): number => {
+    const framed = columns.filter((c) => c.frame).flatMap((c) => c.ids.map((id) => at(m, id)));
+    const loose = columns.filter((c) => !c.frame && c.ids !== ids).flatMap((c) => c.ids.map((id) => at(m, id)));
+    const beside = (p: Rect, q: Rect) => Math.min(p.y + p.h, q.y + q.h) > Math.max(p.y, q.y) && Math.max(q.x - (p.x + p.w), p.x - (q.x + q.w)) <= ROW_REACH;
+    if (ids.some((id) => loose.some((q) => beside(at(m, id), q)))) return 0;
+    const offs = ids.flatMap((id) => framed.flatMap((r) => AXES.map((axis) => axis(r) - axis(at(m, id)))));
+    const near = offs.reduce((best, v) => (Math.abs(v) < Math.abs(best) ? v : best), Infinity);
+    return Math.abs(near) > 0.5 && Math.abs(near) <= LEVEL ? near : 0;
+  };
+  /** A box with all that is joined to it by straight lines: they go up or down together. */
+  const strip = (m: Map<string, Node>, id: string): string[] => {
+    const seen = new Set([id]);
+    for (const x of seen) for (const e of wires) if ((e.from.node === x || e.to.node === x) && straight(m, e)) seen.add(e.from.node).add(e.to.node);
+    return [...seen];
+  };
+
+  /** How much is nearly but not quite in line. */
+  const slips = (m: Map<string, Node>): number => {
+    const columns = columnsOf(doc, m);
+    const joined = new Set(wires.filter((e) => straight(m, e)).flatMap((e) => [`${e.from.node}>${e.to.node}`, `${e.to.node}>${e.from.node}`]));
+    let sum = 0;
+    for (const e of wires) if (step(m, e)) sum += 2;
+    for (const { frame, ids } of columns) {
+      if (!frame && aside(m, ids, columns)) sum += 1;
+      const rects = ids.map((id) => at(m, id));
+      sum += Math.min(...(frame ? AXES.slice(0, 1) : AXES).map((axis) => astray(rects.map(axis))));
+      const gaps = gapsOf(m, ids);
+      for (const [i, g] of gaps.entries()) {
+        if (g < least(ids[i], ids[i + 1]) - 0.5) sum += 2;
+        if (i && Math.abs(g - gaps[i - 1]) > 0.5 && Math.abs(g - gaps[i - 1]) <= ROW_EVEN) sum += 1;
+      }
+    }
+    for (const frame of new Set(columns.map((c) => c.frame))) {
+      const cols = columns.filter((c) => c.frame === frame);
+      const all = cols.flatMap((c) => c.ids.map((id) => ({ id, r: at(m, id) })));
+      for (const [i, p] of all.entries())
+        for (const q of all.slice(i + 1)) {
+          const apart = Math.max(q.r.x - (p.r.x + p.r.w), p.r.x - (q.r.x + q.r.w));
+          if (apart < 0 || apart > ROW_REACH || joined.has(`${p.id}>${q.id}`)) continue;
+          const off = Math.min(Math.abs(p.r.y - q.r.y), Math.abs(center(p.r).y - center(q.r).y));
+          if (off > 0.5 && off <= LEVEL) sum += 1;
+        }
+      if (!frame) continue;
+      const gaps = aisles(m, cols);
+      if (gaps.length > 1 && Math.min(...gaps) > 0 && Math.max(...gaps) - Math.min(...gaps) > 1 && Math.max(...gaps) - Math.min(...gaps) <= ROW_EVEN) sum += 1;
+    }
+    return sum;
+  };
+  /** The space between each column of an area and the next. */
+  const aisles = (m: Map<string, Node>, cols: Column[]): number[] =>
+    cols.slice(1).map((c, i) => Math.min(...c.ids.map((id) => at(m, id).x)) - Math.max(...cols[i].ids.map((id) => at(m, id).x + at(m, id).w)));
+
+  type Move = Map<string, { dx: number; dy: number }>;
+  const across = (list: [string, number][]): Move => new Map(list.map(([id, dx]) => [id, { dx, dy: 0 }]));
+  /** Boxes moved up or down: by themselves, or each with all that its straight lines join to it. */
+  const down = (m: Map<string, Node>, list: [string, number][]): Move[] => {
+    const alone: Move = new Map(list.map(([id, dy]) => [id, { dx: 0, dy }]));
+    const along: Move = new Map();
+    for (const [id, dy] of list) if (Math.abs(dy) > 0.01) for (const x of strip(m, id)) if (!along.has(x)) along.set(x, { dx: 0, dy });
+    return along.size > list.filter(([, dy]) => Math.abs(dy) > 0.01).length ? [alone, along] : [alone];
+  };
+
+  /** Every change that could put something in line, the ones that move whole columns first. */
+  const moves = (m: Map<string, Node>): Move[] => {
+    const columns = columnsOf(doc, m);
+    const out: Move[] = [];
+    for (const e of wires) {
+      const dy = step(m, e);
+      if (dy) out.push(...down(m, [[e.from.node, dy]]), ...down(m, [[e.to.node, -dy]]));
+    }
+    for (const { frame, ids } of columns) {
+      const over = frame ? 0 : aside(m, ids, columns);
+      if (over) out.push(across(ids.map((id) => [id, over])));
+      const ways = (frame ? AXES.slice(0, 1) : AXES).map((axis) => {
+        const spots = ids.map((id) => axis(at(m, id)));
+        // Onto the axis most of them are on already, or else the middle one's.
+        const from = [...spots].sort((p, q) => p - q);
+        const middle = from[Math.floor((from.length - 1) / 2)];
+        const shared = (v: number) => from.filter((w) => Math.abs(v - w) <= 0.5).length;
+        const to = from.reduce((best, v) => (shared(v) > shared(best) ? v : best), middle);
+        return { off: spots.map((v) => to - v), far: spots.reduce((sum, v) => sum + Math.abs(to - v), 0) };
+      });
+      for (const { off } of ways.sort((p, q) => p.far - q.far)) {
+        const list = ids.map((id, i): [string, number] => [id, off[i]]).filter(([, dx]) => Math.abs(dx) > 0.5);
+        if (!list.length) continue;
+        out.push(across(list));
+        if (list.length > 1) for (const one of list) out.push(across([one]));
+      }
+
+      const gaps = gapsOf(m, ids);
+      // Stretches of the column whose gaps are nearly the same, or too tight for the tags in them.
+      for (let i = 0; i < gaps.length; ) {
+        let k = i + 1;
+        while (k < gaps.length && Math.max(...gaps.slice(i, k + 1)) - Math.min(...gaps.slice(i, k + 1)) <= ROW_EVEN) k++;
+        const run = gaps.slice(i, k);
+        const need = Math.max(...run.map((_, j) => least(ids[i + j], ids[i + j + 1])));
+        const mean = run.reduce((sum, g) => sum + g, 0) / run.length;
+        const even = (gap: number): [string, number][] => {
+          let dy = 0;
+          return ids.slice(i + 1).map((id, j): [string, number] => {
+            // The boxes below the stretch keep their distance from it.
+            if (j < run.length) dy += gap - run[j];
+            return [id, Math.round(dy)];
+          });
+        };
+        if (mean >= need) out.push(...down(m, even(mean)));
+        out.push(...down(m, even(Math.max(Math.ceil(need / GRID), Math.round(mean / GRID)) * GRID)));
+        i = k;
+      }
+      // One box evenly between the two beside it, where the whole stretch cannot be had.
+      for (let i = 1; i < gaps.length; i++) {
+        const dy = Math.round((gaps[i] - gaps[i - 1]) / 2);
+        const tight = gaps[i - 1] < least(ids[i - 1], ids[i]) || gaps[i] < least(ids[i], ids[i + 1]);
+        if (dy && (tight || Math.abs(gaps[i] - gaps[i - 1]) <= ROW_EVEN)) out.push(...down(m, [[ids[i], dy]]));
+      }
+    }
+    for (const frame of new Set(columns.map((c) => c.frame))) {
+      const cols = columns.filter((c) => c.frame === frame);
+      const all = cols.flatMap((c) => c.ids);
+      for (const id of all)
+        for (const other of all) {
+          if (id === other) continue;
+          const [p, q] = [at(m, id), at(m, other)];
+          const apart = Math.max(q.x - (p.x + p.w), p.x - (q.x + q.w));
+          if (apart < 0 || apart > ROW_REACH) continue;
+          for (const dy of [q.y - p.y, Math.round(center(q).y - center(p).y)]) if (Math.abs(dy) > 0.5 && Math.abs(dy) <= LEVEL) out.push(...down(m, [[id, dy]]));
+        }
+      // The outer columns stay, and with them the area's width; those between are spaced evenly.
+      const gaps = frame ? aisles(m, cols) : [];
+      if (gaps.length < 2 || Math.min(...gaps) <= 0 || Math.max(...gaps) - Math.min(...gaps) > ROW_EVEN) continue;
+      const mean = gaps.reduce((sum, g) => sum + g, 0) / gaps.length;
+      let dx = 0;
+      out.push(across(cols.slice(1, -1).flatMap((c, i) => {
+        dx += mean - gaps[i];
+        return c.ids.map((id): [string, number] => [id, Math.round(dx)]);
+      })));
+    }
+    return out;
+  };
+
+  let nodes = new Map(doc.nodes.map((n) => [n.id, n]));
+  let left = slips(nodes);
+  if (!left) return doc;
+  const laid = (m: Map<string, Node>): Doc => ({ ...doc, nodes: doc.nodes.map((n) => m.get(n.id)!), edges: comb(doc, m) });
+  let wiring = tangle(doc);
+  for (let kept = 0; left && kept < ALIGN_AT_MOST; kept++) {
+    let better = false;
+    for (const move of moves(nodes)) {
+      const going = [...move].filter(([, d]) => Math.abs(d.dx) > 0.01 || Math.abs(d.dy) > 0.01);
+      if (!going.length) continue;
+      const trial = new Map(nodes);
+      for (const [id, d] of going) trial.set(id, { ...nodes.get(id)!, x: nodes.get(id)!.x + d.dx, y: nodes.get(id)!.y + d.dy });
+      const now = slips(trial);
+      if (now >= left) continue;
+      for (const f of doc.nodes) if (f.type === 'frame') trial.set(f.id, f);
+      refit(doc, trial);
+      if (collision(doc, trial)) continue;
+      const after = laid(trial);
+      if (!keepsShapes(after, drawn)) continue;
+      const score = tangle(after);
+      if (score > wiring + SLACK || score > most) continue;
+      nodes = trial;
+      left = now;
+      wiring = score;
+      better = true;
+      break;
+    }
+    if (!better) break;
+  }
+  return laid(nodes);
+}
+
+/** Boxes put in line, and the areas squared up with each other round them; `before` is how the areas stood. */
+function finish(doc: Doc, before: Doc, most: number): Doc {
+  const aligned = align(doc, most);
+  const nodes = new Map(aligned.nodes.map((n) => [n.id, n]));
+  square(aligned, nodes, before);
+  rows(aligned, nodes);
+  return { ...aligned, nodes: aligned.nodes.map((n) => nodes.get(n.id)!), edges: comb(aligned, nodes) };
+}
+
+/** Room wanted between a line and the border of an area or a box it runs along, and between lines side by side. */
+const BERTH = 20;
+/** A line nearer than this to a border, or to the line beside it, is moved off it. */
+const CLOSE = 15;
+/** What a bend inside an area costs, when it could be in the open between areas: about half a too narrow berth. */
+const INDOORS = 200;
+/** How far a line may be moved sideways to get clear. */
+const STRAY = 80;
+/** Areas stacked with edges this near to each other were meant to share them. */
+const SHARE = 40;
+/** A gap between areas wider than this is the author's, and stays. */
+const WIDE = 160;
+/** The widest a gap between areas is made for the labels of the lines across it. */
+const LABELLED = 240;
+/** Shapes at least this wide are banners and notes: they stretch to where the areas start and end. */
+const BANNER = 300;
+
+/** What tidying moves at once: the boxes, and the lines with bends of their own. */
+interface Layout {
+  nodes: Map<string, Node>;
+  edges: Edge[];
+}
+
+/**
+ * The drawing composed as a whole, once every box is in line: areas one above the other share
+ * their edges, areas side by side their bottoms, the space between areas is even and wide enough
+ * for the lines turning in it, and banners and notes start and end where the areas do. Last, lines
+ * with bends of their own that run along a border, or along each other, are moved clear of it.
+ */
+function compose(doc: Doc): Doc {
+  const kinds = new Map(doc.nodes.map((n) => [n.id, n.type]));
+  const wired = new Set(doc.edges.flatMap((e) => [e.from.node, e.to.node]));
+  const weigh = doc.edges.length < WEIGH_UP_TO;
+  /** A change to the drawing, kept only if it puts nothing on top of anything and tangles nothing. */
+  const attemptOn = (d: Doc, change: (l: Layout) => void): Doc => {
+    const l: Layout = { nodes: new Map(d.nodes.map((n) => [n.id, n])), edges: d.edges };
+    change(l);
+    const next = { ...d, nodes: d.nodes.map((n) => l.nodes.get(n.id)!), edges: l.edges };
+    if (collision(d, l.nodes) || !keepsShapes(next, shapes(d))) return d;
+    return weigh && tangle(next) > tangle(d) + SLACK ? d : next;
+  };
+  const framesOf = (d: Doc) => plain(d, new Map(d.nodes.map((n) => [n.id, n])), membersOf(d));
+  const rightOf = (n: Node) => nodeRect(n).x + nodeRect(n).w;
+  const bottomOf = (n: Node) => nodeRect(n).y + nodeRect(n).h;
+  /** Lines after their ends moved: bends drawn past the cut come along, the rest is laid afresh. */
+  const follow = (d: Doc, l: Layout, move: (p: Pt) => Pt): Edge[] => {
+    const laid = comb(d, l.nodes);
+    return d.edges.map((e, i) => (e.route ? { ...e, route: e.route.map(move) } : laid[i]));
+  };
+
+  // A box whose tags have no room under the box above it: everything from there down makes room.
+  const hangs = reach(doc);
+  for (const { ids } of columnsOf(doc, new Map(doc.nodes.map((n) => [n.id, n])))) {
+    for (const [i, id] of ids.slice(1).entries()) {
+      const at = new Map(doc.nodes.map((n) => [n.id, n]));
+      const [upper, lower] = [at.get(ids[i])!, at.get(id)!];
+      if (upper.type !== 'device' || lower.type !== 'device') continue;
+      const tags = (hangs.get(upper.id)?.b ?? 0) + (hangs.get(id)?.t ?? 0);
+      const dy = Math.ceil((Math.max(TIGHT, tags ? tags + TAG_ROOM : 0) - (lower.y - bottomOf(upper))) / GRID) * GRID;
+      if (dy <= 0 || dy > SHARE) continue;
+      // What is nearly level with the lower box goes down with it, where that can be.
+      for (const cut of [lower.y - LEVEL, lower.y]) {
+        const next = attemptOn(doc, (l) => {
+          for (const n of doc.nodes) {
+            if (n.y >= cut - 0.5) l.nodes.set(n.id, { ...n, y: n.y + dy });
+            else if (n.type === 'frame' && bottomOf(n) > cut) l.nodes.set(n.id, { ...n, h: n.h + dy });
+          }
+          l.edges = follow(doc, l, (p) => (p.y >= cut - 0.5 ? { x: p.x, y: p.y + dy } : p));
+        });
+        if (next === doc) continue;
+        doc = next;
+        break;
+      }
+    }
+  }
+
+  // A line between two boxes of one area that runs out over its border: the area grows to hold it.
+  for (const { id } of framesOf(doc)) {
+    const own = new Set(membersOf(doc).get(id) ?? []);
+    const routes = routeEdges(doc);
+    const f = doc.nodes.find((n) => n.id === id)!;
+    const r = nodeRect(f);
+    const pts = doc.edges.filter((e) => own.has(e.from.node) && own.has(e.to.node) && !isTagged(doc, e)).flatMap((e) => routes.get(e.id) ?? []);
+    if (!pts.length) continue;
+    const x = Math.min(r.x, ...pts.map((p) => p.x - BERTH));
+    const y = Math.min(r.y, ...pts.map((p) => p.y - BERTH));
+    const w = Math.max(r.x + r.w, ...pts.map((p) => p.x + BERTH)) - x;
+    const h = Math.max(r.y + r.h, ...pts.map((p) => p.y + BERTH)) - y;
+    if (Math.max(r.x - x, r.y - y, x + w - r.x - r.w, y + h - r.y - r.h) > STRAY) continue;
+    if (w > r.w || h > r.h) doc = attemptOn(doc, ({ nodes }) => nodes.set(id, { ...f, x, y, w, h } as Node));
+  }
+
+  // Areas one above the other whose edges nearly meet: the narrower grows out to the wider.
+  for (const side of ['left', 'right'] as const) {
+    const frames = framesOf(doc);
+    for (const { id } of frames) {
+      const f = doc.nodes.find((n) => n.id === id)!;
+      const r = nodeRect(f);
+      const edge = (n: Node) => (side === 'left' ? n.x : rightOf(n));
+      const near = frames
+        .map((g) => doc.nodes.find((n) => n.id === g.id)!)
+        .filter((g) => g.id !== id && Math.min(rightOf(g), r.x + r.w) > Math.max(g.x, r.x) && Math.abs(edge(g) - edge(f)) <= SHARE)
+        .map(edge);
+      const to = side === 'left' ? Math.min(...near, r.x) : Math.max(...near, r.x + r.w);
+      if (Math.abs(to - edge(f)) < 0.5) continue;
+      doc = attemptOn(doc, ({ nodes }) => nodes.set(id, (side === 'left' ? { ...f, x: to, w: r.x + r.w - to } : { ...f, w: to - r.x }) as Node));
+    }
+  }
+
+  // Areas side by side from one height end at one height too; what is below them goes down to make
+  // room, and an area below stands as far off as areas in a column do.
+  const tops = new Set(framesOf(doc).map((f) => f.y));
+  for (const top of tops) {
+    const row = framesOf(doc).filter((f) => Math.abs(f.y - top) < 1);
+    if (!row.length) continue;
+    const low = Math.max(...row.map(bottomOf));
+    const high = Math.min(...row.map(bottomOf));
+    if (low - high > EDGE) continue;
+    const members = membersOf(doc);
+    const mine = new Set(row.flatMap((f) => [f.id, ...(members.get(f.id) ?? [])]));
+    const below = doc.nodes.filter((n) => !mine.has(n.id) && n.y >= high - 1);
+    const under = below.filter((n) => row.some((f) => Math.min(rightOf(n), rightOf(f)) > Math.max(n.x, f.x)) && (n.type === 'frame' || !frameOf(doc, n)));
+    const cut = Math.min(...under.map((n) => n.y));
+    const room = under.some((n) => n.type === 'frame' && n.y - cut < 1) ? FRAME_GAP : Math.min(FRAME_GAP, cut - high);
+    const dy = under.length ? Math.max(0, low + room - cut) : 0;
+    if (low - high < 1 && dy < 1) continue;
+    // Areas and what is in them go down by that, and so does anything wired to them. What else lies
+    // below goes only as far as it must to stay clear: it is not drawn back up with the areas the
+    // next time over, and would sink a little further at each.
+    const inAreas = new Set(below.filter((n) => n.type === 'frame' || frameOf(doc, n)).map((n) => n.id));
+    const joined = (n: Node) => doc.edges.some((e) => (e.from.node === n.id && inAreas.has(e.to.node)) || (e.to.node === n.id && inAreas.has(e.from.node)));
+    const [along, rest] = [below.filter((n) => inAreas.has(n.id) || joined(n)), below.filter((n) => !inAreas.has(n.id) && !joined(n))];
+    const floors = [...row.map((f) => ({ ...nodeRect(f), h: low - f.y })), ...along.map((n) => ({ ...nodeRect(n), y: n.y + dy }))];
+    const was = [...row, ...along].map(nodeRect);
+    const sink = Math.max(0, ...rest.flatMap((n) => {
+      const r = nodeRect(n);
+      return floors.map((f, i) => (r.x < f.x + f.w && f.x < r.x + r.w && was[i].y + was[i].h <= r.y + 1 ? f.y + f.h + BERTH - r.y : 0));
+    }));
+    doc = attemptOn(doc, (l) => {
+      for (const f of row) l.nodes.set(f.id, { ...f, h: low - f.y } as Node);
+      shift(l.nodes, along.map((n) => n.id), 0, dy);
+      shift(l.nodes, rest.map((n) => n.id), 0, sink);
+      l.edges = follow(doc, l, (p) => (p.y >= cut - 0.5 ? { x: p.x, y: p.y + dy } : p));
+    });
+  }
+
+  // The space between areas side by side: room for every line that turns in it, and as even as can be.
+  const strips = (d: Doc) => {
+    const spans: { lo: number; hi: number; list: Node[] }[] = [];
+    for (const f of framesOf(d).sort((p, q) => p.x - q.x)) {
+      const last = spans[spans.length - 1];
+      if (last && f.x < last.hi) {
+        last.hi = Math.max(last.hi, rightOf(f));
+        last.list.push(f);
+      } else spans.push({ lo: f.x, hi: rightOf(f), list: [f] });
+    }
+    const at = new Map(d.nodes.map((n) => [n.id, n]));
+    return spans.slice(1).map((s, i) => {
+      const [lo, hi] = [spans[i].hi, s.lo];
+      const both = [...spans[i].list, ...s.list];
+      const y0 = Math.min(...both.map((f) => f.y));
+      const y1 = Math.max(...both.map(bottomOf));
+      const taken = d.nodes.some((n) => n.type !== 'frame' && n.type !== 'junction' && n.x < hi && rightOf(n) > lo && n.y < y1 && bottomOf(n) > y0);
+      const turning = d.edges.flatMap((e): [number, number][] => {
+        const t = isTagged(d, e) ? null : ends(at, e);
+        if (!t || Math.min(t.pa.x, t.pb.x) > lo || Math.max(t.pa.x, t.pb.x) < hi || Math.abs(t.pa.y - t.pb.y) < 0.5) return [];
+        return [[Math.min(t.pa.y, t.pb.y), Math.max(t.pa.y, t.pb.y)]];
+      });
+      const lanes = Math.max(0, ...turning.map(([y]) => turning.filter(([a, b]) => a <= y && b > y).length));
+      // A label on a line straight across is to fit between the boxes at its ends.
+      const short = d.edges.map((e) => {
+        const t = isTagged(d, e) ? null : ends(at, e);
+        const text = t && edgeLabel(d, e);
+        if (!t || !text || Math.min(t.pa.x, t.pb.x) > lo || Math.max(t.pa.x, t.pb.x) < hi || Math.abs(t.pa.y - t.pb.y) >= 0.5) return 0;
+        return labelSize(text, labelFont(d, e), UI_FONT).w + BERTH - Math.abs(t.pa.x - t.pb.x);
+      });
+      const wanted = Math.min(LABELLED, Math.ceil((hi - lo + Math.max(0, ...short)) / GRID) * GRID);
+      return { lo, hi, gap: hi - lo, need: Math.max(FRAME_GAP, (lanes + 1) * BERTH, Math.max(0, ...short) ? wanted : 0), fixed: taken || hi - lo > WIDE };
+    });
+  };
+  const open = strips(doc).filter((s) => !s.fixed);
+  if (open.length) {
+    const gaps = open.map((s) => Math.max(s.gap, s.need));
+    const alike = Math.max(...gaps) - Math.min(...gaps) <= ROW_EVEN;
+    for (const [i] of strips(doc).entries()) {
+      const s = strips(doc)[i];
+      const dx = s.fixed ? 0 : (alike ? Math.max(...gaps) : Math.max(s.gap, s.need)) - s.gap;
+      if (dx < 0.5) continue;
+      doc = attemptOn(doc, (l) => {
+        for (const n of doc.nodes) {
+          if (n.x >= s.hi - 0.5) l.nodes.set(n.id, { ...n, x: n.x + dx });
+          // A banner across the gap stays across it.
+          else if (n.type === 'shape' && !wired.has(n.id) && rightOf(n) > s.hi) l.nodes.set(n.id, { ...n, w: n.w + dx });
+        }
+        l.edges = follow(doc, l, (p) => (p.x >= s.hi - 0.5 ? { x: p.x + dx, y: p.y } : p));
+      });
+    }
+  }
+
+  // Banners, notes and titles over the areas start, and banners end, where the areas do.
+  const areas = framesOf(doc);
+  if (areas.length) {
+    const first = Math.min(...areas.map((f) => f.x));
+    for (const { id } of doc.nodes) {
+      const n = doc.nodes.find((m) => m.id === id)!;
+      if (wired.has(id) || frameOf(doc, n) || !(n.type === 'text' || (n.type === 'shape' && n.w >= BANNER))) continue;
+      const starts = (n.type === 'text' ? [first] : areas.map((f) => f.x)).filter((x) => Math.abs(x - n.x) <= LEVEL);
+      const stops = n.type === 'text' ? [] : areas.map(rightOf).filter((x) => Math.abs(x - rightOf(n)) <= LEVEL);
+      const left = starts.length ? Math.min(...starts) : n.x;
+      const right = stops.length ? Math.max(...stops) : rightOf(n);
+      if (left === n.x && right === rightOf(n)) continue;
+      doc = attemptOn(doc, ({ nodes }) => nodes.set(id, n.type === 'text' ? { ...n, x: left } : ({ ...n, x: left, w: right - left } as Node)));
+    }
+  }
+  return clear(doc, kinds);
+}
+
+/**
+ * Lines with bends of their own keep their shape, but not at the cost of running down the border
+ * of an area, the side of a box or another line: a stretch too near one of those is moved sideways,
+ * with the stretches beside it, to where they all stand clear, as evenly as the room allows.
+ */
+function clear(doc: Doc, kinds: Map<string, Node['type']>): Doc {
+  if (doc.edges.length >= WEIGH_UP_TO) return doc;
+  const frames = doc.nodes.filter((n) => n.type === 'frame').map(nodeRect);
+  const boxes = doc.nodes.filter((n) => !isUnderlay(n) && !['frame', 'junction'].includes(kinds.get(n.id)!)).map(nodeRect);
+  for (const flat of [false, true]) {
+    const routes = routeEdges(doc);
+    const drawn = shapes(doc);
+    /** The stretches of lines going this way; `i` is where the bend is in the line's own bends, or -1 when it is not to be moved. */
+    const runs = doc.edges.flatMap((e) => {
+      const pts = isTagged(doc, e) ? [] : (routes.get(e.id) ?? []);
+      return pts.slice(1).flatMap((p, k) => {
+        const q = pts[k];
+        if (flat ? Math.abs(p.y - q.y) > 0.5 : Math.abs(p.x - q.x) > 0.5) return [];
+        const [lo, hi] = flat ? [Math.min(p.x, q.x), Math.max(p.x, q.x)] : [Math.min(p.y, q.y), Math.max(p.y, q.y)];
+        const free = drawn.has(e.id) && k > 0 && k < pts.length - 2;
+        return hi - lo > 1 ? [{ id: e.id, i: free ? k - 1 : -1, at: flat ? p.y : p.x, lo, hi }] : [];
+      });
+    });
+    type Stretch = (typeof runs)[number];
+    const beside = (a: { lo: number; hi: number }, b: { lo: number; hi: number }) => Math.min(a.hi, b.hi) - Math.max(a.lo, b.lo) > 1;
+    const walls = [...bordersOf(frames), ...bordersOf(boxes)].filter((w) => w.flat === flat);
+    const meets = (p: Stretch, q: Stretch) => {
+      const [a, b] = [p, q].map((s) => doc.edges.find((e) => e.id === s.id)!);
+      return [a.from, a.to].some((x) => [b.from, b.to].some((y) => x.node === y.node && x.port === y.port));
+    };
+    const fixed = (r: Stretch) => runs.filter((q) => q.i < 0 && q.id !== r.id && beside(q, r) && !meets(q, r)).map((q) => q.at);
+    const near = new Map(runs.map((r) => [r, r.i < 0 ? [] : [...walls.filter((w) => beside(w, r)).map((w) => w.at), ...fixed(r)]]));
+    // How bad it is to be this near: hard under the room wanted, and gently on from there, so what room there is gets shared out.
+    const press = (d: number) => (d < BERTH ? (BERTH - d) * 20 : 0) + 200 / Math.max(d, 1);
+    const moving = runs.filter((r) => r.i >= 0).sort((p, q) => p.at - q.at || p.lo - q.lo);
+    const seen = new Set<Stretch>();
+    for (const start of moving) {
+      if (seen.has(start)) continue;
+      // Stretches beside each other, and near enough to be in each other's way, are placed together.
+      const group = [start];
+      seen.add(start);
+      for (const r of group) for (const q of moving) if (!seen.has(q) && beside(q, r) && Math.abs(q.at - r.at) < BERTH * 2) {
+        seen.add(q);
+        group.push(q);
+      }
+      group.sort((p, q) => p.at - q.at || p.lo - q.lo);
+      const tight = group.some((r) => near.get(r)!.some((w) => Math.abs(w - r.at) < CLOSE) || group.some((q) => q !== r && beside(q, r) && !meets(q, r) && Math.abs(q.at - r.at) < CLOSE));
+      if (!tight) continue;
+      // In the order they are in, each at the place that is best given the best for those before it.
+      // None goes past a box: only the open space it is in, between the boxes either side, is its to use.
+      const spots = group.map((r) => {
+        const sides = bordersOf(boxes).filter((w) => w.flat === flat && beside(w, r)).map((w) => w.at);
+        const lo = Math.max(r.at - STRAY, ...sides.filter((w) => w <= r.at));
+        const hi = Math.min(r.at + STRAY, ...sides.filter((w) => w > r.at));
+        const first = Math.ceil(lo / 5);
+        return Array.from({ length: Math.max(1, Math.floor(hi / 5) - first + 1) }, (_, k) => (first + k) * 5);
+      });
+      // A bend reads best in the open between areas, not inside one its line only comes from or goes to.
+      const indoors = group.map((r) => {
+        const e = doc.edges.find((x) => x.id === r.id)!;
+        const [a, b] = [e.from, e.to].map((end) => center(nodeRect(doc.nodes.find((n) => n.id === end.node)!)));
+        return frames.filter((f) => !(contains(f, a) && contains(f, b))).map((f) => (flat ? { lo: f.y, hi: f.y + f.h, a: f.x, b: f.x + f.w } : { lo: f.x, hi: f.x + f.w, a: f.y, b: f.y + f.h })).filter((f) => beside({ lo: f.a, hi: f.b }, r));
+      });
+      const alone = group.map((r, k) => spots[k].map((x) => near.get(r)!.reduce((sum, w) => sum + press(Math.abs(w - x)), 0) + indoors[k].filter((f) => x >= f.lo && x <= f.hi).length * INDOORS + Math.abs(x - r.at) / 20));
+      const total = [alone[0]];
+      const from: number[][] = [[]];
+      for (let k = 1; k < group.length; k++) {
+        const close = beside(group[k], group[k - 1]) && !meets(group[k], group[k - 1]);
+        from.push([]);
+        total.push(
+          spots[k].map((x, j) => {
+            let best = Infinity;
+            for (const [h, y] of spots[k - 1].entries()) {
+              if (y > x) break;
+              const cost = total[k - 1][h] + (close ? press(x - y) : 0);
+              if (cost < best) {
+                best = cost;
+                from[k][j] = h;
+              }
+            }
+            return best + alone[k][j];
+          }),
+        );
+      }
+      const to = new Map<string, Map<number, number>>();
+      let j = total[group.length - 1].reduce((best, v, k, all) => (v < all[best] ? k : best), 0);
+      for (let k = group.length - 1; k >= 0; k--) {
+        const r = group[k];
+        to.set(r.id, (to.get(r.id) ?? new Map()).set(r.i, spots[k][j]));
+        j = from[k][j];
+      }
+      const edges = doc.edges.map((e) => {
+        const at = to.get(e.id);
+        if (!at) return e;
+        const route = e.route!.map((p) => ({ x: p.x, y: p.y }));
+        for (const [i, v] of at) for (const p of [route[i], route[i + 1]]) p[flat ? 'y' : 'x'] = v;
+        return { ...e, route };
+      });
+      const next = { ...doc, edges };
+      // Getting clear is worth going a little further round, up to what a bend costs.
+      if (keepsShapes(next, drawn) && tangle(next) <= tangle(doc) + BEND_COST) doc = next;
+    }
+  }
+  return doc;
+}
+
+function pass(doc: Doc, most: number): Doc {
   const arranged = arrange(doc);
   const balanced = { ...doc, nodes: doc.nodes.map((n) => arranged.get(n.id)!), edges: comb(doc, arranged) };
   const nodes = settle(balanced);
-  square(balanced, nodes, doc);
-  rows(balanced, nodes);
-  return { ...balanced, nodes: balanced.nodes.map((n) => nodes.get(n.id)!), edges: comb(balanced, nodes) };
+  return finish({ ...balanced, nodes: balanced.nodes.map((n) => nodes.get(n.id)!), edges: comb(balanced, nodes) }, doc, most);
+}
+
+/**
+ * Whether two boards say the same, whatever order their parts' keys were set in: tidying one already
+ * tidy is no change. Bends are compared as drawn: the outer ones follow the ends of their line, so
+ * what is written for them can be out of date.
+ */
+function alike(a: Doc, b: Doc): boolean {
+  const asDrawn = (d: Doc) => {
+    const drawn = shapes(d);
+    return { ...d, edges: d.edges.map((e) => (drawn.has(e.id) ? { ...e, route: routeEdges(d).get(e.id)!.slice(1, -1).map((p) => ({ x: p.x, y: p.y })) } : e)) };
+  };
+  const plain = (d: Doc) => JSON.stringify(asDrawn(d), (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([p], [q]) => (p < q ? -1 : 1))) : v));
+  return plain(a) === plain(b);
+}
+
+/** The most times over a board is tidied at one press; most need two. */
+const ROUNDS = 4;
+/**
+ * Boards with more lines than this are tidied once a press, as each time over takes a while. On
+ * those whose ports may move (software) every order of the ports is weighed too: fewer lines there.
+ */
+const AGAIN_UP_TO = 120;
+const AGAIN_WITH_PORTS = 20;
+
+/**
+ * Tidy the whole board, over again until it stays as it is: the room one time over makes can let
+ * the next do better, and pressing tidy a second time should have nothing left to do.
+ */
+export function tidy(doc: Doc): Doc {
+  let next = once(doc);
+  for (let i = 1; i < ROUNDS && doc.edges.length <= (kindOf(doc).freePorts ? AGAIN_WITH_PORTS : AGAIN_UP_TO); i++) {
+    const after = once(next);
+    if (after === next) break;
+    next = after;
+  }
+  return next === doc || alike(next, doc) ? doc : next;
 }
 
 /**
@@ -1021,16 +1705,16 @@ function pass(doc: Doc): Doc {
  * straight, lay parallel bends side by side so they neither overlap nor cross, and move the
  * lines' labels clear of each other.
  */
-export function tidy(doc: Doc): Doc {
+function once(doc: Doc): Doc {
   // Pictures laid under the drawing (floor plans) are not part of it: no area holds them and
   // nothing lines up with them. They are set aside, and come back where they were.
   if (doc.nodes.some(isUnderlay)) {
     const without = { ...doc, nodes: doc.nodes.filter((n) => !isUnderlay(n)) };
-    const drawing = tidy(without);
+    const drawing = once(without);
     if (drawing === without) return doc;
     const moved = new Map(drawing.nodes.map((n) => [n.id, n]));
     const next = { ...drawing, nodes: doc.nodes.map((n) => (isUnderlay(n) ? n : moved.get(n.id)!)) };
-    return JSON.stringify(next) === JSON.stringify(doc) ? doc : next;
+    return alike(next, doc) ? doc : next;
   }
   // Bends an earlier tidy laid are laid afresh; bends drawn by hand stay.
   const unlaid = (e: Edge): Edge => {
@@ -1039,23 +1723,27 @@ export function tidy(doc: Doc): Doc {
   };
   const fresh = doc.edges.some((e) => e.tidied) ? { ...doc, edges: doc.edges.map((e) => (e.tidied ? unlaid(e) : e)) } : doc;
   let next = reorder(fresh);
+  const most = tangle(fresh);
   // One pass can open up room for the next; a handful settles any board.
   for (let i = 0; i < 6; i++) {
-    const after = pass(next);
+    const after = pass(next, most);
     if (JSON.stringify(after) === JSON.stringify(next)) break;
     next = after;
   }
   // Tidying must not leave the wiring worse than it found it: if it would, only the labels move.
   // (Found without the bends an earlier tidy laid: those are laid afresh, not held up against.)
-  if (tangle(next) > tangle(fresh)) next = fresh;
+  if (tangle(next) > most) next = fresh;
   // Lines routed afresh round the others can come in from another side: the ports follow them.
   const earlier = new Map(doc.edges.flatMap((e) => (e.tidied && e.route ? [[e.id, e.route] as [string, Pt[]]] : [])));
   next = nudge(orderPorts(turnPorts(untangle(orderPorts(next), earlier))));
+  // What those moves put out of line goes back in, the bends just laid staying as they are.
+  next = finish(next, next, most);
+  next = compose(next);
   // Pressing tidy again never undoes a better wiring an earlier tidy found: if this one comes out
   // more tangled than the board it was given, the board stays as it was (but for the labels).
   if (doc.edges.length < WEIGH_UP_TO && tangle(next) > tangle(doc)) next = doc;
   // Last, with everything where it ends up: each label slid along its line to where it is clear.
   next = placeLabels(next);
-  return JSON.stringify(next) === JSON.stringify(doc) ? doc : next;
+  return alike(next, doc) ? doc : next;
 }
 
